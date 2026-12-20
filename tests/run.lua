@@ -14,13 +14,14 @@ end
 local SLICE = "/user.slice/user-1000.slice/user@1000.service/app.slice/app-graphical.slice/"
 local function scope_path(name) return SLICE .. "app-Hyprland-" .. name .. ".scope" end
 
--- A process: its control group, name, command line and start time.
-local function process(pid, scope, name, cmdline, started)
+-- A process: its control group, name, command line and start time. It runs
+-- in a terminal unless `terminal` is false.
+local function process(pid, scope, name, cmdline, started, terminal)
   write(dir .. "/proc/" .. pid .. "/cgroup", "0::" .. scope .. "\n")
   write(dir .. "/proc/" .. pid .. "/comm", name .. "\n")
   write(dir .. "/proc/" .. pid .. "/cmdline", cmdline or (name .. "\0"))
   local fields = {}
-  for i = 3, 52 do fields[#fields + 1] = (i == 22) and tostring(started or pid) or "0" end
+  for i = 3, 52 do fields[#fields + 1] = (i == 22) and tostring(started or pid) or (i == 7 and terminal ~= false) and "34816" or "0" end
   write(dir .. "/proc/" .. pid .. "/stat", pid .. " (" .. name .. ") " .. table.concat(fields, " ") .. "\n")
   local procs = io.open(dir .. "/cgroup" .. scope .. "/cgroup.procs", "r")
   local old = procs and procs:read("a") or ""
@@ -82,6 +83,15 @@ process(300, CONSOLE, "foot"); process(301, CONSOLE, "viewer")
 process(400, NODE, "foot"); process(401, NODE, "node", "node\0/usr/lib/node_modules/x/bin/copilot\0"); process(402, NODE, "viewer")
 write(dir .. "/proc/500/cgroup", "0::/user.slice/user-1000.slice/user@1000.service/session.slice/wayland-wm@hyprland.desktop.service\n")
 
+do -- A browser whose extension runs a helper named like an agent is no agent's terminal.
+  local BROWSER = SLICE .. "app-org.chromium.Chromium-900.scope"
+  process(900, BROWSER, "chromium", nil, nil, false)
+  process(901, BROWSER, "claude", "/usr/lib/claude-code/claude\0--chrome-native-host\0", nil, false)
+  local world = start()
+  world.open(world.window("0x90", "chromium", 900, "6"))
+  world.open(world.window("0x91", "chrome-web.whatsapp.com__-Default", 900, "4"))
+  check("a browser's web app window stays where it was opened", #world.dispatched == 0 and #world.executed == 0)
+end
 do -- An agent's window goes to the workspace of its terminal and takes no focus.
   local world = start()
   local terminal = world.window("0xa", "foot", 100, "4")

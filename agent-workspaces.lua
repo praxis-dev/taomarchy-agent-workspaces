@@ -139,35 +139,51 @@ local function is_agent_pid(pid)
   return false
 end
 
+-- A numbered field of /proc/<pid>/stat. The program name may hold spaces and
+-- brackets; the fields are counted from the last closing bracket.
+local function stat_field(pid, number)
+  local stat = read(M.proc .. "/" .. pid .. "/stat")
+  local rest = stat and stat:match("^.*%)%s+(.*)$")
+  if not rest then
+    return nil
+  end
+  local index = 2
+  for field in rest:gmatch("%S+") do
+    index = index + 1
+    if index == number then
+      return tonumber(field)
+    end
+  end
+  return nil
+end
+
+-- The start time is the 22nd field.
+local function start_time(pid)
+  return stat_field(pid, 22) or math.huge
+end
+
+-- Whether a process runs in a terminal: the 7th field is its terminal, 0
+-- when it has none.
+local function has_terminal(pid)
+  local terminal = stat_field(pid, 7)
+  return terminal ~= nil and terminal ~= 0
+end
+
+-- Whether an agent runs in the terminal of a scope. A program with an
+-- agent's name but no terminal is not one: a browser starts such a helper
+-- for its extension (claude --chrome-native-host), and the browser is no
+-- agent's terminal.
 function M.scope_has_agent(scope)
   local procs = read(M.cgroups .. scope .. "/cgroup.procs")
   if not procs then
     return false
   end
   for pid in procs:gmatch("%d+") do
-    if is_agent_pid(pid) then
+    if has_terminal(pid) and is_agent_pid(pid) then
       return true
     end
   end
   return false
-end
-
-local function start_time(pid)
-  local stat = read(M.proc .. "/" .. pid .. "/stat")
-  -- The program name may hold spaces and brackets; the fields are counted
-  -- from the last closing bracket. The start time is the 22nd field.
-  local rest = stat and stat:match("^.*%)%s+(.*)$")
-  if not rest then
-    return math.huge
-  end
-  local index = 2
-  for field in rest:gmatch("%S+") do
-    index = index + 1
-    if index == 22 then
-      return tonumber(field) or math.huge
-    end
-  end
-  return math.huge
 end
 
 local function scope_of(window)
