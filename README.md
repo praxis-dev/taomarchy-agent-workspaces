@@ -14,8 +14,9 @@ once while you work somewhere else.
   machine is busy, and at most 4096 processes. Idle, nothing is held back.
 - When the terminal closes, the windows its agent left open close too.
 - Agents get a test desktop: a second Hyprland with your configuration and
-  bar, as one window on their workspace. A Hyprland script or a bar widget is
-  tried there, and installed on your desktop only as the last step.
+  bar, as one window on their workspace, in a sandbox that cannot reach your
+  real desktop. A Hyprland script or a bar widget is tried there, and
+  installed on your desktop only as the last step.
 - Terminals without an agent, and every other app, behave as before.
 - Made and tested on Omarchy 4.6.1, Hyprland 0.57.2.
 
@@ -32,6 +33,14 @@ shown, and is not given the keyboard.
 belong to the terminal. `bin/hyprctl`, linked into `~/.local/bin` ahead of
 the real one, passes on who asked; every other `hyprctl` call goes straight
 through.
+
+The test desktop (`agent-workspace desktop`) runs your whole configuration
+and bar a second time, so it is closed off with bubblewrap: it has its own
+processes only, no session or system bus, no network unless asked for, a
+read-only home folder with copies of `~/.config/hypr`, `~/.config/omarchy`
+and Omarchy's state, and a runtime folder of its own. Without that, a bar
+plugin that acts on the system would act on yours: one that quits apps
+without a window would find no window in the test desktop and quit them all.
 
 The rules for agents are a skill (`skill/agent-workspace`), linked into the
 skill folders of the agents you have. The `agent-workspace` command gives
@@ -79,8 +88,10 @@ table.insert(agent_workspaces.agents, "my-agent")  -- one more program that coun
   and opens where the app decides.
 - The limits stay on a terminal after its agent exits, until the terminal
   closes.
-- In the test desktop only `~/.config/hypr` and `~/.config/omarchy` are
-  copies; the rest of the home folder is the real one.
+- The test desktop needs the package `bubblewrap`. Each one takes about
+  220 MB of memory, and some 50 MB more for the copies, while it runs.
+- A command an agent runs with `agent-workspace desktop run` shows in the
+  test desktop but runs outside the sandbox.
 - The test desktop is ended with a kill signal: Hyprland 0.57 crashes when
   asked to exit while running as a window. Closing the test desktop's window
   by hand can show a crash notification for the same reason.

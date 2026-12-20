@@ -4,12 +4,16 @@
 #
 #   agent-workspace where
 #       Print the workspace this terminal's windows go to.
-#   agent-workspace desktop [--lua <file>]... [--no-bar]
+#   agent-workspace desktop [--lua <file>]... [--no-bar] [--net]
 #       Start a test desktop: a second Hyprland with the user's configuration
-#       and bar, as one window on this terminal's workspace. Each --lua file
-#       is loaded after the user's configuration. Prints how to reach it.
+#       and bar, as one window on this terminal's workspace, in a sandbox:
+#       it sees no process, bus or network of the real desktop and cannot
+#       write the home folder. Each --lua file is loaded after the user's
+#       configuration. --net gives it the network. Prints how to reach it.
 #   agent-workspace desktop run -- <command> [args...]
-#       Run a command inside the test desktop (an app, hyprctl, omarchy-shell).
+#       Run a command that shows in the test desktop or talks to its
+#       Hyprland (an app, hyprctl). The command itself runs outside the
+#       sandbox, like any command of this terminal.
 #   agent-workspace desktop shot [file.png]
 #       Screenshot the test desktop.
 #   agent-workspace desktop stop
@@ -64,45 +68,87 @@ desktop_stop() {
   [[ -f $state/env ]] || return 1
   # shellcheck disable=SC1091
   source "$state/env"
-  # Hyprland 0.57 running as a window crashes on its way out, whether it is
-  # asked to exit or sent a termination signal, and Omarchy then shows a
-  # crash notification. A test desktop has nothing to save, so it is ended
-  # with the signal that leaves no trace.
+  # The sandbox ends with its first process, and everything in it at once.
+  # Never a plain termination signal to Hyprland itself: 0.57 running as a
+  # window crashes on its way out, and Omarchy shows a crash notification.
+  # Its first process is the one below bwrap: when that one goes, the
+  # kernel ends every process of the sandbox.
+  local first
+  for first in $(pgrep -P "$DESKTOP_PID" 2>/dev/null); do
+    kill -9 "$first" 2>/dev/null
+  done
   kill -9 "$DESKTOP_PID" 2>/dev/null
-  # What was started inside it: everything in this terminal that lives in
-  # the desktop's own runtime folder.
-  local pid
-  for pid in $(grep -lsa "XDG_RUNTIME_DIR=$run" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3); do
-    [[ $pid != "$$" ]] && kill "$pid" 2>/dev/null
+  for _ in {1..20}; do
+    kill -0 "$DESKTOP_PID" 2>/dev/null || break
+    sleep 0.1
   done
   rm -rf "$state" "$run"
   return 0
 }
 
-# A home folder that is the user's own, link by link, except for the Hyprland
-# and Omarchy configuration, which are copies: what a test changes there
-# stays in the test desktop.
-make_home() {
-  local home=$1 entry name
-  mkdir -p "$home/.config"
-  for entry in "$HOME"/* "$HOME"/.[!.]*; do
-    [[ -e $entry || -L $entry ]] || continue
-    name=${entry##*/}
-    [[ $name == .config ]] || ln -s "$entry" "$home/$name"
-  done
-  for entry in "$HOME/.config"/* "$HOME/.config"/.[!.]*; do
-    [[ -e $entry || -L $entry ]] || continue
-    name=${entry##*/}
-    case $name in
-      hypr | omarchy) cp -a "$entry" "$home/.config/$name" ;;
-      *) ln -s "$entry" "$home/.config/$name" ;;
-    esac
-  done
-  rm -f "$home"/.config/omarchy/*.bak.*
+# The test desktop runs in a sandbox, because it runs the user's whole
+# configuration and bar a second time, and those act on the system: a plugin
+# that quits apps without a window would quit every app of the real desktop,
+# where the test desktop sees none. Inside the sandbox:
+#   - only its own processes exist (nothing outside can be seen or signalled);
+#   - there is no session or system bus (no systemd, no logind, no
+#     notifications of the real desktop), but a private session bus;
+#   - there is no network, unless asked for;
+#   - the home folder is read-only, except copies of the Hyprland and Omarchy
+#     configuration and state, and an empty cache;
+#   - the runtime folder is its own.
+# Prints the bwrap arguments, one per line.
+sandbox_args() {
+  local net=$1 display=$2
+  printf '%s\n' \
+    --unshare-pid --unshare-ipc --unshare-uts \
+    --dev-bind / / --proc /proc \
+    --tmpfs /tmp --tmpfs /dev/shm --tmpfs /run/dbus \
+    --bind "$run" "$runtime" \
+    --ro-bind "$display" "$runtime/wayland-host" \
+    --ro-bind "$HOME" "$HOME" \
+    --bind "$state/hypr" "$HOME/.config/hypr" \
+    --bind "$state/omarchy" "$HOME/.config/omarchy" \
+    --tmpfs "$HOME/.cache"
+  [[ -d $HOME/.local/state/omarchy ]] && printf '%s\n' --bind "$state/omarchy-state" "$HOME/.local/state/omarchy"
+  [[ $net == true ]] || printf '%s\n' --unshare-net
+  printf '%s\n' \
+    --unsetenv DBUS_SESSION_BUS_ADDRESS --unsetenv DISPLAY \
+    --unsetenv HYPRLAND_INSTANCE_SIGNATURE --unsetenv HYPRLAND_CMD --unsetenv XDG_CONFIG_HOME \
+    --setenv XDG_RUNTIME_DIR "$runtime" --setenv WAYLAND_DISPLAY wayland-host \
+    --chdir "$HOME"
+}
+
+# Copies of what the test desktop may change.
+make_copies() {
+  mkdir -p "$state" "$run" && chmod 700 "$runtime/agent-workspaces" "$state" "$run" || return 1
+  cp -a "$HOME/.config/hypr" "$state/hypr" || return 1
+  cp -a "$HOME/.config/omarchy" "$state/omarchy" || return 1
+  rm -f "$state"/omarchy/*.bak.*
+  if [[ -d $HOME/.local/state/omarchy ]]; then
+    cp -a "$HOME/.local/state/omarchy" "$state/omarchy-state" || return 1
+  fi
+}
+
+# The window of the test desktop on the real one: the window whose process
+# runs below the sandbox.
+desktop_window() {
+  local id pid up
+  while read -r id pid; do
+    up=$pid
+    while [[ $up =~ ^[0-9]+$ ]] && (( up > 1 )); do
+      if (( up == DESKTOP_PID )); then
+        echo "$id"
+        return 0
+      fi
+      up=$(ps -o ppid= -p "$up" 2>/dev/null | tr -d ' ')
+    done
+  done < <("$hyprctl" clients -j | jq -r '.[] | "\(.stableId) \(.pid)"')
+  return 1
 }
 
 desktop_start() {
-  local bar=true extra=() file
+  local bar=true net=false extra=() file
   while (( $# )); do
     case $1 in
       --lua)
@@ -111,26 +157,20 @@ desktop_start() {
         shift 2
         ;;
       --no-bar) bar=false; shift ;;
+      --net) net=true; shift ;;
       *) fail "Unknown option: $1" ;;
     esac
   done
   [[ -n $scope ]] || fail "This shell is not in a terminal started by Omarchy, so it has no workspace of its own."
   [[ -n ${WAYLAND_DISPLAY:-} ]] || fail "No display to open the test desktop on."
+  type -P bwrap >/dev/null || fail "The test desktop needs bubblewrap: install the package 'bubblewrap'."
   if [[ -f $state/env ]]; then
     # shellcheck disable=SC1091
     source "$state/env"
     kill -0 "$DESKTOP_PID" 2>/dev/null && fail "A test desktop is running for this terminal already. End it first: agent-workspace desktop stop"
-    rm -rf "$state" "$run"
   fi
-
-  rm -rf "$run"
-  mkdir -p "$state" "$run" && chmod 700 "$runtime/agent-workspaces" "$state" "$run" || fail "Cannot write $state"
-  make_home "$state/home"
-  # The session's services stay reachable from inside.
-  local name
-  for name in bus pipewire-0 pulse dconf; do
-    [[ -e $runtime/$name ]] && ln -s "$runtime/$name" "$run/$name"
-  done
+  rm -rf "$state" "$run"
+  make_copies || fail "Cannot write $state"
 
   {
     echo '-- Made by agent-workspace desktop. The user'"'"'s own configuration, without'
@@ -144,19 +184,18 @@ desktop_start() {
     if [[ $bar == true ]]; then
       echo 'hl.on("hyprland.start", function() hl.exec_cmd("omarchy-launch-shell") end)'
     fi
-  } >"$state/hyprland.lua"
+  } >"$state/hypr/agent-workspace-desktop.lua"
 
-  local display=$WAYLAND_DISPLAY
+  local display=$WAYLAND_DISPLAY args=() session_bus=()
   [[ $display == /* ]] || display=$runtime/$display
-  (
-    cd "$state/home" || exit 1
-    env -u HYPRLAND_INSTANCE_SIGNATURE -u HYPRLAND_CMD -u XDG_CONFIG_HOME \
-      HOME="$state/home" XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$display" \
-      setsid Hyprland --config "$state/hyprland.lua" >"$state/log" 2>&1 </dev/null &
-    echo $! >"$state/pid"
-  )
-  local pid signature="" socket=""
-  pid=$(<"$state/pid")
+  mapfile -t args < <(sandbox_args "$net" "$display")
+  # A file under test may live where the sandbox has a folder of its own.
+  for file in "${extra[@]}"; do
+    args+=(--ro-bind "$file" "$file")
+  done
+  type -P dbus-run-session >/dev/null && session_bus=(dbus-run-session --)
+  setsid bwrap "${args[@]}" "${session_bus[@]}" Hyprland --config "$HOME/.config/hypr/agent-workspace-desktop.lua" >"$state/log" 2>&1 </dev/null &
+  local pid=$! signature="" socket=""
   for _ in {1..50}; do
     kill -0 "$pid" 2>/dev/null || break
     signature=$(ls "$run/hypr" 2>/dev/null | head -n1)
@@ -167,13 +206,13 @@ desktop_start() {
   if [[ -z $signature || -z $socket ]] || ! kill -0 "$pid" 2>/dev/null; then
     echo "The test desktop did not start. Its log ends with:" >&2
     tail -n 15 "$state/log" >&2
+    pkill -9 -P "$pid" 2>/dev/null
     kill -9 "$pid" 2>/dev/null
     rm -rf "$state" "$run"
     exit 1
   fi
   {
     printf 'DESKTOP_PID=%q\n' "$pid"
-    printf 'DESKTOP_HOME=%q\n' "$state/home"
     printf 'DESKTOP_RUNTIME=%q\n' "$run"
     printf 'DESKTOP_DISPLAY=%q\n' "$socket"
     printf 'DESKTOP_SIGNATURE=%q\n' "$signature"
@@ -184,10 +223,10 @@ desktop_start() {
   echo "             (for example: agent-workspace desktop run -- hyprctl configerrors)"
   echo "look at it:  agent-workspace desktop shot"
   echo "end it:      agent-workspace desktop stop"
-  echo "Its Hyprland and Omarchy configuration are copies under $state/home/.config; the rest of the home folder is the real one."
+  echo "Its configuration is a copy: $state/hypr for ~/.config/hypr, $state/omarchy for ~/.config/omarchy."
   local errors
   sleep 0.5
-  errors=$(HOME="$state/home" XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$socket" HYPRLAND_INSTANCE_SIGNATURE="$signature" "$hyprctl" configerrors 2>/dev/null)
+  errors=$(XDG_RUNTIME_DIR="$run" HYPRLAND_INSTANCE_SIGNATURE="$signature" "$hyprctl" configerrors 2>/dev/null)
   if [[ -n ${errors//[[:space:]]/} ]]; then
     echo "configuration errors:"
     echo "$errors" | head -n 20
@@ -198,11 +237,11 @@ desktop_run() {
   [[ ${1:-} == "--" ]] && shift
   (( $# )) || fail "Usage: agent-workspace desktop run -- <command> [args...]"
   desktop_env
-  # The real hyprctl: inside the test desktop nothing is sent elsewhere.
-  local path=$PATH
-  HOME="$DESKTOP_HOME" XDG_RUNTIME_DIR="$DESKTOP_RUNTIME" WAYLAND_DISPLAY="$DESKTOP_DISPLAY" \
-    HYPRLAND_INSTANCE_SIGNATURE="$DESKTOP_SIGNATURE" AGENT_WORKSPACES_HYPRCTL="$hyprctl" PATH="$path" \
-    exec "$@"
+  # The command shows in the test desktop and talks to its Hyprland, but
+  # runs here, outside the sandbox, as any command of this terminal does.
+  XDG_RUNTIME_DIR="$DESKTOP_RUNTIME" WAYLAND_DISPLAY="$DESKTOP_DISPLAY" \
+    HYPRLAND_INSTANCE_SIGNATURE="$DESKTOP_SIGNATURE" AGENT_WORKSPACES_HYPRCTL="$hyprctl" \
+    exec env -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS "$@"
 }
 
 desktop_shot() {
@@ -210,8 +249,7 @@ desktop_shot() {
   local out=${1:-}
   [[ -n $out ]] || out=$(mktemp --suffix=.png -p "${TMPDIR:-/tmp}" desktop-XXXXXX)
   local id
-  id=$("$hyprctl" clients -j | jq -r --argjson pid "$DESKTOP_PID" '.[] | select(.pid == $pid) | .stableId' | head -n1)
-  [[ -n $id ]] || fail "The test desktop has no window."
+  id=$(desktop_window) || fail "The test desktop has no window."
   timeout 5 grim -T "$id" "$out" && [[ -s $out ]] || fail "The test desktop couldn't be captured (the display may be off)."
   echo "screenshot: $out"
 }

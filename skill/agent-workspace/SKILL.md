@@ -51,11 +51,19 @@ agent-workspace desktop shot                 # screenshot; prints the file
 agent-workspace desktop stop
 ```
 
-- Inside it, `~/.config/hypr` and `~/.config/omarchy` are copies. `agent-workspace desktop`
-  prints where they are: edit those copies (a `dofile` line, `shell.json`, a
-  plugin link) and run `agent-workspace desktop run -- hyprctl reload`. The
-  rest of the home folder is the real one, so do not test there what writes
-  outside those two folders.
+- It runs in a sandbox: it sees no process, no session or system bus and
+  no network of the real desktop (`--net` gives it the network), and the
+  home folder is read-only in it. So what the user's bar and scripts do
+  there cannot reach the real desktop. Expect the bar to show no network
+  and no sound, and launchers that start apps through the session to do
+  nothing.
+- Its `~/.config/hypr` and `~/.config/omarchy` are copies, and
+  `agent-workspace desktop` prints where they are. To try a change, edit the
+  copy (a `dofile` line, `shell.json`, a link to your plugin's folder) and
+  run `agent-workspace desktop run -- hyprctl reload`.
+- `agent-workspace desktop run -- <command>` shows the command's window in
+  the test desktop, but the command itself runs outside the sandbox, like
+  everything else you run: it is as careful as you are.
 - It is as large as its window. For a set size, start it and then check
   `agent-workspace desktop run -- hyprctl monitors`.
 - Keys cannot be pressed in it from outside. Call what the key would call:

@@ -17,6 +17,17 @@ models, no accounts, no lists of what one person has installed.
   expression; `omarchy agent look` still starts windows with
   `hl.dsp.exec_cmd`; `hyprctl repl` prints a returned value.
 - Hyprland loads a changed `agent-workspaces.lua` only on `hyprctl reload`.
+- The test desktop must stay sandboxed (`sandbox_args` in
+  `bin/agent-workspace`, checked by `tests/sandbox.sh`). The first version
+  ran the second bar against the real system: a plugin that quits apps
+  without a window (autokill on) found no window in the test desktop and
+  quit every app of the real desktop. Never start the user's bar or
+  configuration a second time outside the sandbox, also not to try something.
+- bwrap without `--die-with-parent` (the command that starts it exits); the
+  sandbox is ended by killing the process below bwrap, its first process.
+- A command started with `uwsm-app` is not a child of the command that
+  started it: a workspace given to `hl.dsp.exec_cmd` does not reach its
+  window.
 - Hyprland's sockets sit about 80 characters below the runtime folder and a
   socket path ends at 107: the test desktop's runtime folder must stay
   directly under `$XDG_RUNTIME_DIR` with a name of at most 8 characters.
