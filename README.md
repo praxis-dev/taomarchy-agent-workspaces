@@ -17,6 +17,14 @@ once while you work somewhere else.
   app it restarts) opens on the agent's workspace as well, without the
   keyboard, and stays open after the terminal closes. Without this it opened
   on whatever workspace you had moved to in the meantime.
+- A link you click (in a chat app, a terminal, anywhere) opens in the
+  browser on the workspace you are on: in the browser window there, or in a
+  new browser window when there is none. Without this it opened in the
+  browser window used last, also one an agent had opened on another
+  workspace, and took you there.
+- A link an agent opens (a login page, a preview) opens in a browser window
+  on the agent's workspace, without the keyboard. Without this it took you
+  to the browser, wherever you were.
 - An agent can screenshot its own windows one by one, also while their
   workspace is not in view, so it has no reason to capture your screen.
 - Agents get a test desktop: a second Hyprland with your configuration and
@@ -44,9 +52,21 @@ An app meant to stay is started with `uwsm-app` (or `uwsm app`), as Omarchy
 starts every app, and gets a scope of its own. `bin/uwsm-app`, linked into
 `~/.local/bin` under both names, gives that scope a name and tells the script
 which terminal asked when the caller is an agent's terminal; the app's
-windows then go to that terminal's workspace for the next two minutes. After
+windows then go to that terminal's workspace for the next two minutes. An
+app that moves itself to a scope of its own making (Electron apps and
+Chromium do) is found by the name of its program instead. After
 that the app is yours and its windows open where they are asked for. Calls
 from anywhere else go straight through.
+
+Links reach the browser through Omarchy's entry `omarchy-browser.desktop`.
+`install.sh` points the copy in `~/.local/share/applications` at
+`bin/agent-workspace-link`, and a hook does so again after an Omarchy update.
+That command looks at who asks: with an agent among its parents the link is
+the agent's, else yours. It then hands the link to the browser window on the
+right workspace, or asks the browser for a new window; for an agent, the
+script puts that window on the agent's workspace. Anything but one link goes
+to Omarchy's own command as before. Programs that read `$BROWSER` get the
+same command, from the next login on.
 
 The test desktop (`agent-workspace desktop`) runs your whole configuration
 and bar a second time, so it is closed off with bubblewrap: it has its own
@@ -89,6 +109,7 @@ agent_workspaces.cpu_weight = 30      -- share of the processor under load; othe
 agent_workspaces.memory_high = "8G"   -- slow the agent's terminal down above this much memory; nil (the default) for no limit
 agent_workspaces.tasks_max = nil      -- most processes and threads; default 4096; nil for no limit
 agent_workspaces.adopt_seconds = 300  -- how long the windows of an app an agent started still go to its workspace; default 120
+agent_workspaces.link_seconds = 20    -- how long the browser window for an agent's link is waited for; default 10
 table.insert(agent_workspaces.agents, "my-agent")  -- one more program that counts as an agent
 ```
 
@@ -98,11 +119,16 @@ table.insert(agent_workspaces.agents, "my-agent")  -- one more program that coun
   ignores the skill can still change your live configuration, switch your
   workspace with `hyprctl`, or screenshot your screen. Files are not
   protected.
-- A window an agent opens in an app that is already running elsewhere (a new
-  tab or window of your browser) belongs to that app, not to the terminal,
-  and opens where the app decides. The same goes for an app that the
+- A window an agent opens in an app that is already running elsewhere
+  belongs to that app, not to the terminal, and opens where the app decides
+  (links in the browser are the exception, see above). The same goes for an app that the
   session starts itself when asked (D-Bus activation), and for one started
   with `systemd-run` directly instead of `uwsm-app`.
+- A tab an agent opens through a browser extension or a debugging port, not
+  as a link, opens where the browser decides.
+- An agent's link opens a new browser window unless the browser window used
+  last is on the agent's workspace: a tab cannot be given to another window
+  without bringing that window forward.
 - A password dialog an agent's command brings up opens where you are: it is
   yours to answer.
 - The limits stay on a terminal after its agent exits, until the terminal

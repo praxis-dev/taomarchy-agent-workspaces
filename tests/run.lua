@@ -235,6 +235,61 @@ do -- An app an agent starts for the user, in a scope of its own.
   check("the app stays when the terminal closes", world.did("close", "0xb") == nil)
 end
 
+do -- An app that moves itself to a scope of its own making.
+  local world = start()
+  local OWN = SLICE:gsub("app%-graphical%.slice/$", "") .. "app-launcher-700.scope"
+  process(700, OWN, "launcher"); process(701, scope_path("agent-4444"), "viewer")
+  world.open(world.window("0xa", "foot", 100, "4"))
+  world.M.adopt("app-Hyprland-agent-3333.scope", AGENT, "launcher")
+  world.dispatched = {}
+  world.open(world.window("0xc", "viewer", 202, "1"))
+  check("another program's window is left alone meanwhile", #world.dispatched == 0)
+  world.open(world.window("0xb", "launcher", 700, "1"))
+  check("it is found by the name of its program", world.did("move", "0xb") and world.did("move", "0xb").workspace == "4")
+  check("a name that is no program name is not kept", world.M.adopt("app-Hyprland-agent-4444.scope", AGENT, "x y") == "4")
+  world.dispatched = {}
+  world.open(world.window("0xd", "viewer", 701, "1"))
+  check("its scope still names it", world.did("move", "0xd") ~= nil)
+end
+
+do -- A link an agent opens in the running browser.
+  local world = start()
+  local clock = 1000
+  world.M.now = function() return clock end
+  world.open(world.window("0xa", "foot", 100, "4"))
+  world.open(world.window("0xz", "foot", 200, "9"))
+  check("a link opened below an agent is the agent's", world.M.link(AGENT, "103 102 101 100 ") == "4")
+  check("a link the terminal itself opens is the user's", world.M.link(AGENT, "100 ") == nil)
+  check("a link from a terminal without an agent is the user's", world.M.link(PLAIN, "202 201 200 ") == nil)
+  check("a caller that is no scope is the user", world.M.link("x'; os.exit() --", "102") == nil)
+  check("a terminal without an agent may not await a window", world.M.await(PLAIN, "Chromium", "chromium") == nil)
+  check("an agent's terminal may", world.M.await(AGENT, "Chromium", "chromium") == "4")
+  world.dispatched = {}
+  world.open(world.window("0xb", "viewer", 500, "1"))
+  check("another app's window is left alone meanwhile", #world.dispatched == 0)
+  local browser = world.window("0xc", "chromium", 500, "1")
+  world.handlers["window.open_early"](browser)
+  check("the browser's new window goes to the agent's workspace", world.did("move", "0xc") and world.did("move", "0xc").workspace == "4")
+  check("it takes no focus while it opens", world.did("set_prop", "0xc").value == "1")
+  check("it is not tagged as the agent's window", world.did("tag", "0xc") == nil)
+  world.dispatched = {}
+  world.handlers["window.open"](browser)
+  check("it can be focused once it is open", world.did("set_prop", "0xc").value == "0")
+  world.dispatched = {}
+  world.open(world.window("0xd", "chromium", 500, "1"))
+  check("only one window is awaited", #world.dispatched == 0)
+  world.M.await(AGENT, "", "google-chrome")
+  world.open(world.window("0xe", "Google-chrome-beta", 500, "1"))
+  check("the class may only begin with the browser's name", world.did("move", "0xe") ~= nil)
+  world.dispatched = {}
+  world.M.await(AGENT, "Chromium", "chromium")
+  clock = clock + 11
+  world.open(world.window("0xf", "chromium", 500, "1"))
+  check("a window that comes too late is left alone", #world.dispatched == 0)
+  world.handlers["window.destroy"](world.windows[1])
+  check("the browser's window stays when the terminal closes", world.did("close", "0xc") == nil)
+end
+
 do -- Settings.
   local world = start()
   world.M.cpu_weight, world.M.tasks_max, world.M.memory_high = nil, nil, "8G"

@@ -21,6 +21,12 @@
 -- scope and tells this script which terminal asked: the app's windows open
 -- on that terminal's workspace too, without the keyboard, and stay when the
 -- terminal closes.
+--
+-- A link (bin/agent-workspace-link, the handler of http links) opens in the
+-- browser on the workspace it was asked from: the user's when the user
+-- clicked it, the terminal's when an agent opened it. The browser is running
+-- already, so its new window is no terminal's: the command says which
+-- terminal asked just before it asks the browser for the window.
 
 local M = {}
 
@@ -46,6 +52,8 @@ M.tasks_max = 4096
 -- windows still go to the agent's workspace. After that the app is the
 -- user's: its windows open where they are asked for.
 M.adopt_seconds = 120
+-- For how many seconds the browser window an agent asked for is waited for.
+M.link_seconds = 10
 
 M.now = os.time
 
@@ -62,8 +70,9 @@ local placed = {} -- window address -> true, for windows this script placed
 local home_of_scope = {} -- control group path -> address of the terminal
 local limited = {} -- control group path -> true, once the limits are set
 local console_workspace = nil -- the workspace the shared console belongs to
-local adopted = {} -- scope name of an app an agent started -> { scope, deadline }
+local adopted = {} -- scope name of an app an agent started -> { unit, scope, command, deadline }
 local kept = {} -- window address of such an app -> scope of the agent's terminal
+local awaited = nil -- the browser window an agent asked for: { scope, class, prefix, deadline }
 
 local function read(path)
   local file = io.open(path, "r")
@@ -280,7 +289,10 @@ end
 -- An agent's terminal (`scope`) is about to start an app in a scope of its
 -- own, named `unit`. Returns the workspace its windows will go to; nil when
 -- that terminal runs no agent, and the app then opens as any other.
-function M.adopt(unit, scope)
+-- `command` is the name of the program: some apps (Electron ones) move
+-- themselves to a scope of their own making, app-<name>-<pid>.scope, and are
+-- then known by that name only.
+function M.adopt(unit, scope, command)
   if type(unit) ~= "string" or not unit:match("^app%-[%w@_.:\\-]+%.scope$") then
     return nil
   end
@@ -294,8 +306,71 @@ function M.adopt(unit, scope)
       adopted[name] = nil
     end
   end
-  adopted[unit] = { scope = scope, deadline = now + M.adopt_seconds }
+  if type(command) ~= "string" or not command:match("^[%w_.+-]+$") then
+    command = nil
+  end
+  adopted[unit] = { unit = unit, scope = scope, command = command, deadline = now + M.adopt_seconds }
   return target
+end
+
+-- The claim on a window whose app left the scope it was started in: found
+-- by the name of its program.
+local function claim_by_command(window, scope)
+  local comm = read(M.proc .. "/" .. tostring(window.pid) .. "/comm")
+  comm = comm and comm:gsub("%s+$", "") or ""
+  local named = scope and basename(scope):match("^app%-(.+)%-%d+%.scope$")
+  for _, claim in pairs(adopted) do
+    local command = claim.command
+    if command and (command == named or (comm ~= "" and comm == command:sub(1, 15))) then
+      return claim
+    end
+  end
+  return nil
+end
+
+-- Who opens a link. `pids` are the process that opens it and its parents,
+-- separated by spaces. When one of them is an agent in the terminal of
+-- `scope`, returns the workspace of that terminal; nil when the user opened
+-- it (also by clicking it in an agent's terminal: the terminal is then the
+-- parent, not the agent).
+function M.link(scope, pids)
+  local target = M.workspace_for_scope(scope)
+  if not target or type(pids) ~= "string" then
+    return nil
+  end
+  for pid in pids:gmatch("%d+") do
+    if is_agent_pid(pid) then
+      return target
+    end
+  end
+  return nil
+end
+
+-- The agent of the terminal `scope` is about to ask the running browser for
+-- a new window. The next window whose class is `class`, or starts with
+-- `prefix`, goes to that terminal's workspace. Returns the workspace.
+function M.await(scope, class, prefix)
+  local target = M.workspace_for_scope(scope)
+  if not target or type(class) ~= "string" or type(prefix) ~= "string" or (class == "" and prefix == "") then
+    return nil
+  end
+  awaited = { scope = scope, class = class:lower(), prefix = prefix:lower(), deadline = M.now() + M.link_seconds }
+  return target
+end
+
+local function is_awaited(window)
+  if not awaited then
+    return false
+  end
+  if M.now() > awaited.deadline then
+    awaited = nil
+    return false
+  end
+  local class = (window.class or ""):lower()
+  if class == "" then
+    return false
+  end
+  return class == awaited.class or (awaited.prefix ~= "" and class:sub(1, #awaited.prefix) == awaited.prefix)
 end
 
 -- The windows a terminal's agent has open: its own and those of the apps it
@@ -323,18 +398,37 @@ hl.on("window.open_early", function(window)
   if not window then
     return
   end
-  local scope = scope_of(window)
-  if not scope then
-    return
+  -- The browser window an agent asked for: like an app it started for the
+  -- user, on the agent's workspace and without the keyboard.
+  if is_awaited(window) then
+    local from = awaited.scope
+    awaited = nil
+    local to = M.workspace_for_scope(from)
+    if to then
+      kept[window.address] = from
+      set_no_focus(window, true)
+      local workspace = window.workspace
+      if not workspace or workspace.name ~= to then
+        hl.dispatch(hl.dsp.window.move({ workspace = to, follow = false, window = selector(window) }))
+      end
+      return
+    end
   end
+  local scope = scope_of(window)
   -- An app an agent started for the user: to the agent's workspace, without
   -- the keyboard, but not the agent's window: it stays when the terminal
   -- closes and may come forward when it asks to.
-  local claim = adopted[basename(scope)]
+  local claim = scope and adopted[basename(scope)]
+  if not claim and next(adopted) then
+    claim = claim_by_command(window, scope)
+  end
+  if not scope and not claim then
+    return
+  end
   if claim then
     local to = M.now() <= claim.deadline and M.workspace_for_scope(claim.scope)
     if not to then
-      adopted[basename(scope)] = nil
+      adopted[claim.unit] = nil
       return
     end
     kept[window.address] = claim.scope
@@ -456,6 +550,21 @@ hl.window_rule({
   match = { tag = TAG },
   focus_on_activate = false,
 })
+
+-- Programs that open a link by themselves read $BROWSER; Omarchy's shells
+-- keep a value that is already set. Hyprland takes it at its start.
+do
+  local source = debug.getinfo(1, "S").source
+  local folder = source:sub(1, 1) == "@" and source:match("^@(.*)/[^/]*$") or nil
+  local command = folder and folder .. "/bin/agent-workspace-link"
+  local file = command and io.open(command, "r")
+  if file then
+    file:close()
+    if hl.env then
+      hl.env("BROWSER", command)
+    end
+  end
+end
 
 -- Commands started through hyprctl. bin/hyprctl sets
 -- __agent_workspaces_caller to the caller's scope for the length of one

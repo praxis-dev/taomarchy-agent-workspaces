@@ -22,6 +22,9 @@ there until the work is done.
   `uwsm-app -- gtk-launch <name>.desktop`): it opens on your workspace too
   and stays open after your terminal closes. Never start such an app with
   `systemd-run` or through `hyprctl`.
+- A link you open (`xdg-open <url>`, a login page a tool opens) opens in a
+  browser window on your workspace, without the keyboard. Tell the user
+  which workspace it is on when they have to act on it.
 - `agent-workspace shot` screenshots the windows you have open, each alone,
   also while your workspace is not in view.
 - When your terminal closes, the windows you left open are closed.

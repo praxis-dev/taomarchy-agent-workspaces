@@ -6,10 +6,14 @@ user or host names, no paths of a real home folder, no device or monitor
 models, no accounts, no lists of what one person has installed.
 
 - `agent-workspaces.lua` runs inside Hyprland (dofile line in
-  `~/.config/hypr/bindings.lua`); `bin/hyprctl`, `bin/agent-workspace` and
-  `bin/uwsm-app` (as `uwsm-app` and `uwsm`) are linked into `~/.local/bin`
-  by `install.sh`, the skill into the agents'
-  skill folders.
+  `~/.config/hypr/bindings.lua`); `bin/hyprctl`, `bin/agent-workspace`,
+  `bin/agent-workspace-link` and `bin/uwsm-app` (as `uwsm-app` and `uwsm`)
+  are linked into `~/.local/bin` by `install.sh`, the skill into the agents'
+  skill folders. `install.sh` also points the `Exec` line of
+  `~/.local/share/applications/omarchy-browser.desktop` at
+  `agent-workspace-link` and writes the hook
+  `~/.config/omarchy/hooks/post-update.d/agent-workspaces`, which does it
+  again after an update.
 - Never edit `/usr/share/omarchy`.
 - What it stands on, to recheck after an Omarchy or Hyprland update:
   terminals start in `app-*.scope` (`uwsm-app` in `omarchy-launch-terminal`);
@@ -17,6 +21,18 @@ models, no accounts, no lists of what one person has installed.
   property `no_focus` stops the first focus; `hyprctl dispatch` takes any Lua
   expression; `omarchy agent look` still starts windows with
   `hl.dsp.exec_cmd`; `hyprctl repl` prints a returned value.
+- Links stand on: `~/.config/hyprland-mimeapps.list` naming
+  `omarchy-browser.desktop` for http and https; `omarchy-cmd-default-browser`
+  and `omarchy-cmd-browser-handoff` (a failed handoff means the browser is
+  not running); the browser giving a new tab to its window focused last; and
+  `--new-window`. `omarchy-launch-browser` is not used for one link: it
+  focuses the browser window used last, on any workspace. The handler's
+  entry must keep the name `omarchy-browser.desktop`: any other name in the
+  mime list is taken by Omarchy for the browser itself. `hl.env` (for
+  `BROWSER`) is read at Hyprland's start only.
+- Whose link it is, is decided by the parents of the process and not by the
+  scope alone: a link clicked in an agent's terminal is started by the
+  terminal and is the user's.
 - Hyprland loads a changed `agent-workspaces.lua` only on `hyprctl reload`.
 - The test desktop must stay sandboxed (`sandbox_args` in
   `bin/agent-workspace`, checked by `tests/sandbox.sh`). The first version
@@ -43,5 +59,7 @@ models, no accounts, no lists of what one person has installed.
   `omarchy agent look app -- zenity --info` must open on the terminal's
   workspace, with `hyprctl activewindow` unchanged; so must
   `setsid uwsm-app -- zenity --info`, in a scope named
-  `app-Hyprland-agent-*`, and `agent-workspace shot` must capture it.
+  `app-Hyprland-agent-*`, and `agent-workspace shot` must capture it;
+  `agent-workspace-link https://example.org` must open a browser window on
+  the terminal's workspace, again with `hyprctl activewindow` unchanged.
 - The README is the user's page: what changes for them, install, uninstall.

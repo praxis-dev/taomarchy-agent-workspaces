@@ -1,0 +1,114 @@
+#!/bin/bash
+# The handler of http links for agent workspaces: a link opens in the browser
+# on the workspace it was asked from.
+#
+#   agent-workspace-link <url>
+#
+# Omarchy alone hands a link to the browser window that was used last,
+# wherever it is, and takes you there. With this:
+# - a link you click opens in the browser window of the workspace you are
+#   on; when there is none, in a new browser window there;
+# - a link an agent opens goes to a browser window on the workspace of its
+#   terminal, without the keyboard, and you stay where you are.
+# Anything but one link is passed on to omarchy-launch-browser as it is.
+
+hyprctl=${AGENT_WORKSPACES_HYPRCTL:-/usr/bin/hyprctl}
+
+pass() { exec omarchy-launch-browser "$@"; }
+
+[[ $# -eq 1 && -n $1 && $1 != -* ]] || pass "$@"
+url=$1
+[[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || pass "$@"
+
+# The default browser: its command and window class, read as Omarchy reads
+# them.
+entry=$(omarchy-cmd-default-browser 2>/dev/null) || pass "$@"
+command="" class=""
+IFS=: read -ra data_dirs <<<"${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+for data_dir in "${data_dirs[@]}"; do
+  file=$data_dir/applications/$entry
+  [[ -f $file ]] || continue
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\r'}
+    if [[ -z $command && $line == Exec=* ]]; then
+      command=${line#Exec=}
+      command=${command%% *}
+    elif [[ -z $class && $line == StartupWMClass=* ]]; then
+      class=${line#StartupWMClass=}
+    fi
+  done <"$file"
+  break
+done
+[[ -n $command ]] || pass "$@"
+prefix=$(basename "$command" -stable)
+[[ $class =~ ^[A-Za-z0-9@_.:-]*$ ]] || class=""
+[[ $prefix =~ ^[A-Za-z0-9@_.:-]+$ ]] || pass "$@"
+
+# Who asks: an agent, when one is among the parents of this process and the
+# terminal it runs in is an agent's. agent-workspaces.lua decides.
+scope=""
+if [[ -r /proc/self/cgroup ]]; then
+  read -r line </proc/self/cgroup
+  scope=${line#0::}
+fi
+[[ $scope =~ ^[A-Za-z0-9@_./:\\-]*/app-[A-Za-z0-9@_.:\\-]+\.scope$ ]] || scope=""
+scope=${scope//\\/\\\\}
+
+ask() {
+  local answer
+  answer=$(timeout 2 "$hyprctl" repl "return agent_workspaces and agent_workspaces.$1 and agent_workspaces.$1($2)" 2>/dev/null) || return 1
+  [[ -n $answer && $answer != nil && $answer != false ]] || return 1
+  printf '%s\n' "$answer"
+}
+
+agent=false
+target=""
+if [[ -n $scope ]]; then
+  pids="" pid=$$
+  while [[ $pid =~ ^[0-9]+$ ]] && (( pid > 1 )); do
+    pids+="$pid "
+    stat=$(<"/proc/$pid/stat") 2>/dev/null || break
+    stat=${stat##*) }
+    read -r _ pid _ <<<"$stat"
+  done
+  target=$(ask link "\"$scope\", \"$pids\"") && agent=true
+fi
+if [[ $agent == false ]]; then
+  target=$(timeout 2 "$hyprctl" activeworkspace -j 2>/dev/null | jq -r '.name // empty' 2>/dev/null)
+fi
+[[ -n $target ]] || pass "$@"
+
+# The browser's windows: the one used last on that workspace, and the one
+# used last of all, which is the window the browser gives a new tab to.
+read -r here last < <(
+  timeout 2 "$hyprctl" clients -j 2>/dev/null | jq -r --arg workspace "$target" --arg class "$class" --arg prefix "$prefix" '
+    ($class | ascii_downcase) as $class | ($prefix | ascii_downcase) as $prefix
+    | [ .[] | select((.class // "") | ascii_downcase | . != "" and (. == $class or startswith($prefix))) ]
+    | sort_by(.focusHistoryID)
+    | [ (map(select(.workspace.name == $workspace)) | .[0].address // "-"), (.[0].address // "-") ]
+    | join(" ")' 2>/dev/null
+)
+[[ -n ${here:-} && -n ${last:-} ]] || pass "$@"
+
+# To the running browser when there is one, else a start of the browser.
+send() {
+  omarchy-cmd-browser-handoff "$command" "$@" 2>/dev/null && return
+  setsid uwsm-app -- "$command" "$@" >/dev/null 2>&1 &
+}
+
+if [[ $agent == true ]]; then
+  if [[ $here != - && $here == "$last" ]]; then
+    send "$url"
+  else
+    ask await "\"$scope\", \"$class\", \"$prefix\"" >/dev/null
+    send --new-window "$url"
+  fi
+elif [[ $here != - ]]; then
+  "$hyprctl" dispatch "hl.dsp.focus({ window = \"address:$here\" })" >/dev/null 2>&1
+  # The browser has to hear that this window is the active one first.
+  [[ $here == "$last" ]] || sleep 0.15
+  send "$url"
+else
+  send --new-window "$url"
+fi
+exit 0

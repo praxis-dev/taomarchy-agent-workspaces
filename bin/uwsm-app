@@ -44,7 +44,13 @@ fi
 [[ $scope =~ ^[A-Za-z0-9@_./:\\-]*/app-[A-Za-z0-9@_.:\\-]+\.scope$ ]] || exec "$real" "$@"
 
 unit=$(printf 'app-Hyprland-agent-%04x%04x.scope' "$RANDOM" "$RANDOM")
-answer=$(timeout 2 "$hyprctl" repl "return agent_workspaces and agent_workspaces.adopt and agent_workspaces.adopt(\"$unit\", \"${scope//\\/\\\\}\")" 2>/dev/null)
+# The program's name: an app that moves itself to a scope of its own making
+# is known to the script by that name only.
+command=${args[i]}
+[[ $command == -- ]] && command=${args[i + 1]:-}
+command=${command##*/}
+[[ $command =~ ^[A-Za-z0-9_.+-]+$ ]] || command=""
+answer=$(timeout 2 "$hyprctl" repl "return agent_workspaces and agent_workspaces.adopt and agent_workspaces.adopt(\"$unit\", \"${scope//\\/\\\\}\", \"$command\")" 2>/dev/null)
 if [[ -z $answer || $answer == nil || $answer == false ]]; then
   exec "$real" "$@"
 fi

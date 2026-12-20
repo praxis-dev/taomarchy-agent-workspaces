@@ -28,7 +28,7 @@ if [[ ! ${line#0::} =~ /app-[A-Za-z0-9@_.:\\-]+\.scope$ ]]; then
 fi
 
 check "an agent's app gets a named scope" "$(ANSWER=4 "$dir/shim/uwsm-app" -- viewer a b)" "uwsm-app -u app-Hyprland-agent-????????.scope -- viewer a b"
-check "the script is asked with that name" "$(cat "$dir/asked")" "repl return *agent_workspaces.adopt(\"app-Hyprland-agent-????????.scope\", \"/*.scope\")"
+check "the script is asked with that name" "$(cat "$dir/asked")" "repl return *agent_workspaces.adopt(\"app-Hyprland-agent-????????.scope\", \"/*.scope\", \"viewer\")"
 check "options before the command are kept" "$(ANSWER=4 "$dir/shim/uwsm-app" -p A=b -T -- viewer)" "uwsm-app -u app-Hyprland-agent-????????.scope -p A=b -T -- viewer"
 check "uwsm app is handled the same way" "$(ANSWER=4 "$dir/shim/uwsm" app viewer.desktop)" "uwsm app -u app-Hyprland-agent-????????.scope viewer.desktop"
 check "a terminal without an agent starts apps as before" "$(ANSWER=nil "$dir/shim/uwsm-app" -- viewer)" "uwsm-app -- viewer"
