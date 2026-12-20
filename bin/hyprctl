@@ -1,0 +1,40 @@
+#!/bin/bash
+# hyprctl for agent workspaces: a command that an agent's terminal asks
+# Hyprland to start (hyprctl dispatch "hl.dsp.exec_cmd(...)", the way
+# `omarchy agent look` opens its windows) is started on the workspace of
+# that terminal. Every other call goes straight to the real hyprctl.
+#
+# It only says who is asking: agent-workspaces.lua decides. The caller's
+# control group is put in a variable for the length of the one call.
+
+real=${AGENT_WORKSPACES_HYPRCTL:-/usr/bin/hyprctl}
+
+case "$*" in
+  *dispatch*exec_cmd*) ;;
+  *) exec "$real" "$@" ;;
+esac
+
+scope=""
+if [[ -r /proc/self/cgroup ]]; then
+  read -r line </proc/self/cgroup
+  scope=${line#0::}
+fi
+# Only an app scope can be a terminal's, and only a name of plain characters
+# is passed on.
+if [[ ! $scope =~ ^[A-Za-z0-9@_./:\\-]*/app-[A-Za-z0-9@_.:\\-]+\.scope$ ]]; then
+  exec "$real" "$@"
+fi
+scope=${scope//\\/\\\\}
+
+# The expression is the first argument after "dispatch" that holds exec_cmd.
+args=("$@")
+seen=false
+for i in "${!args[@]}"; do
+  if [[ $seen == true && ${args[i]} == *exec_cmd* ]]; then
+    args[i]="(function() __agent_workspaces_caller = \"$scope\"; local ok, result = pcall(function() return ${args[i]} end); __agent_workspaces_caller = nil; if not ok then error(result, 0) end; return result end)()"
+    break
+  fi
+  [[ ${args[i]} == dispatch ]] && seen=true
+done
+
+exec "$real" "${args[@]}"

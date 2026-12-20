@@ -1,0 +1,29 @@
+# taomarchy-agent-workspaces
+
+Public, open source, part of taomarchy (interface tweaks for Omarchy). Keep
+every detail of a real setup out of code, tests, commits and the README: no
+user or host names, no paths of a real home folder, no device or monitor
+models, no accounts, no lists of what one person has installed.
+
+- `agent-workspaces.lua` runs inside Hyprland (dofile line in
+  `~/.config/hypr/bindings.lua`); `bin/hyprctl` and `bin/agent-workspace` are
+  linked into `~/.local/bin` by `install.sh`, the skill into the agents'
+  skill folders.
+- Never edit `/usr/share/omarchy`.
+- What it stands on, to recheck after an Omarchy or Hyprland update:
+  terminals start in `app-*.scope` (`uwsm-app` in `omarchy-launch-terminal`);
+  `window.open_early` comes before the window is focused; the window
+  property `no_focus` stops the first focus; `hyprctl dispatch` takes any Lua
+  expression; `omarchy agent look` still starts windows with
+  `hl.dsp.exec_cmd`; `hyprctl repl` prints a returned value.
+- Hyprland loads a changed `agent-workspaces.lua` only on `hyprctl reload`.
+- Hyprland's sockets sit about 80 characters below the runtime folder and a
+  socket path ends at 107: the test desktop's runtime folder must stay
+  directly under `$XDG_RUNTIME_DIR` with a name of at most 8 characters.
+- A nested Hyprland 0.57.2 segfaults on exit and on SIGTERM, and Omarchy
+  shows a crash notification for it: end it with SIGKILL only.
+- Tests: `bash tests/run.sh`. Live check from an agent's terminal while
+  another workspace is in view: a dialog (`zenity --info`) and
+  `omarchy agent look app -- zenity --info` must open on the terminal's
+  workspace, with `hyprctl activewindow` unchanged.
+- The README is the user's page: what changes for them, install, uninstall.

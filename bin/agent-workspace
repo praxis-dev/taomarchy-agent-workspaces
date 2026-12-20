@@ -1,0 +1,243 @@
+#!/bin/bash
+# agent-workspace: what a coding agent needs to work in the workspace of its
+# terminal. Part of taomarchy-agent-workspaces.
+#
+#   agent-workspace where
+#       Print the workspace this terminal's windows go to.
+#   agent-workspace desktop [--lua <file>]... [--no-bar]
+#       Start a test desktop: a second Hyprland with the user's configuration
+#       and bar, as one window on this terminal's workspace. Each --lua file
+#       is loaded after the user's configuration. Prints how to reach it.
+#   agent-workspace desktop run -- <command> [args...]
+#       Run a command inside the test desktop (an app, hyprctl, omarchy-shell).
+#   agent-workspace desktop shot [file.png]
+#       Screenshot the test desktop.
+#   agent-workspace desktop stop
+#       End the test desktop.
+#   agent-workspace release
+#       End the test desktop and close the windows this terminal's agent
+#       left open. Run it after the project's own install step.
+
+set -uo pipefail
+
+hyprctl=/usr/bin/hyprctl
+runtime=${XDG_RUNTIME_DIR:-/run/user/$UID}
+
+fail() {
+  echo "$1" >&2
+  exit 1
+}
+
+# This terminal's control group; the name of its last part names the session.
+scope=""
+if [[ -r /proc/self/cgroup ]]; then
+  read -r line </proc/self/cgroup
+  scope=${line#0::}
+fi
+[[ $scope =~ ^[A-Za-z0-9@_./:\\-]*/app-[A-Za-z0-9@_.:\\-]+\.scope$ ]] || scope=""
+session=${scope##*/}
+state=$runtime/agent-workspaces/${session:-none}
+# The test desktop's runtime folder has a short name of its own: Hyprland
+# puts its sockets some 80 characters below it, and a socket path ends at 107.
+run=$runtime/aw-$(printf '%s' "$session" | sha1sum | cut -c1-5)
+
+# Asks agent-workspaces.lua, in the user's Hyprland, about this terminal.
+ask() {
+  [[ -n $scope ]] || return 1
+  local answer
+  answer=$("$hyprctl" repl "return agent_workspaces and agent_workspaces.$1(\"${scope//\\/\\\\}\")" 2>/dev/null) || return 1
+  [[ -n $answer && $answer != nil && $answer != false ]] || return 1
+  echo "$answer"
+}
+
+desktop_env() {
+  [[ -f $state/env ]] || fail "No test desktop is running for this terminal. Start one: agent-workspace desktop"
+  # shellcheck disable=SC1091
+  source "$state/env"
+  if ! kill -0 "$DESKTOP_PID" 2>/dev/null; then
+    rm -rf "$state" "$run"
+    fail "The test desktop is no longer running. Start one: agent-workspace desktop"
+  fi
+}
+
+desktop_stop() {
+  [[ -f $state/env ]] || return 1
+  # shellcheck disable=SC1091
+  source "$state/env"
+  # Hyprland 0.57 running as a window crashes on its way out, whether it is
+  # asked to exit or sent a termination signal, and Omarchy then shows a
+  # crash notification. A test desktop has nothing to save, so it is ended
+  # with the signal that leaves no trace.
+  kill -9 "$DESKTOP_PID" 2>/dev/null
+  # What was started inside it: everything in this terminal that lives in
+  # the desktop's own runtime folder.
+  local pid
+  for pid in $(grep -lsa "XDG_RUNTIME_DIR=$run" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3); do
+    [[ $pid != "$$" ]] && kill "$pid" 2>/dev/null
+  done
+  rm -rf "$state" "$run"
+  return 0
+}
+
+# A home folder that is the user's own, link by link, except for the Hyprland
+# and Omarchy configuration, which are copies: what a test changes there
+# stays in the test desktop.
+make_home() {
+  local home=$1 entry name
+  mkdir -p "$home/.config"
+  for entry in "$HOME"/* "$HOME"/.[!.]*; do
+    [[ -e $entry || -L $entry ]] || continue
+    name=${entry##*/}
+    [[ $name == .config ]] || ln -s "$entry" "$home/$name"
+  done
+  for entry in "$HOME/.config"/* "$HOME/.config"/.[!.]*; do
+    [[ -e $entry || -L $entry ]] || continue
+    name=${entry##*/}
+    case $name in
+      hypr | omarchy) cp -a "$entry" "$home/.config/$name" ;;
+      *) ln -s "$entry" "$home/.config/$name" ;;
+    esac
+  done
+  rm -f "$home"/.config/omarchy/*.bak.*
+}
+
+desktop_start() {
+  local bar=true extra=() file
+  while (( $# )); do
+    case $1 in
+      --lua)
+        file=$(realpath -e -- "${2:-}" 2>/dev/null) || fail "No such file: ${2:-}"
+        extra+=("$file")
+        shift 2
+        ;;
+      --no-bar) bar=false; shift ;;
+      *) fail "Unknown option: $1" ;;
+    esac
+  done
+  [[ -n $scope ]] || fail "This shell is not in a terminal started by Omarchy, so it has no workspace of its own."
+  [[ -n ${WAYLAND_DISPLAY:-} ]] || fail "No display to open the test desktop on."
+  if [[ -f $state/env ]]; then
+    # shellcheck disable=SC1091
+    source "$state/env"
+    kill -0 "$DESKTOP_PID" 2>/dev/null && fail "A test desktop is running for this terminal already. End it first: agent-workspace desktop stop"
+    rm -rf "$state" "$run"
+  fi
+
+  rm -rf "$run"
+  mkdir -p "$state" "$run" && chmod 700 "$runtime/agent-workspaces" "$state" "$run" || fail "Cannot write $state"
+  make_home "$state/home"
+  # The session's services stay reachable from inside.
+  local name
+  for name in bus pipewire-0 pulse dconf; do
+    [[ -e $runtime/$name ]] && ln -s "$runtime/$name" "$run/$name"
+  done
+
+  {
+    echo '-- Made by agent-workspace desktop. The user'"'"'s own configuration, without'
+    echo '-- what a session starts at login, then the files under test.'
+    echo 'package.preload["default.hypr.autostart"] = function() return true end'
+    echo 'package.preload["hypr.autostart"] = function() return true end'
+    echo 'dofile(os.getenv("HOME") .. "/.config/hypr/hyprland.lua")'
+    for file in "${extra[@]}"; do
+      printf 'dofile(%s)\n' "$(jq -Rn --arg f "$file" '$f')"
+    done
+    if [[ $bar == true ]]; then
+      echo 'hl.on("hyprland.start", function() hl.exec_cmd("omarchy-launch-shell") end)'
+    fi
+  } >"$state/hyprland.lua"
+
+  local display=$WAYLAND_DISPLAY
+  [[ $display == /* ]] || display=$runtime/$display
+  (
+    cd "$state/home" || exit 1
+    env -u HYPRLAND_INSTANCE_SIGNATURE -u HYPRLAND_CMD -u XDG_CONFIG_HOME \
+      HOME="$state/home" XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$display" \
+      setsid Hyprland --config "$state/hyprland.lua" >"$state/log" 2>&1 </dev/null &
+    echo $! >"$state/pid"
+  )
+  local pid signature="" socket=""
+  pid=$(<"$state/pid")
+  for _ in {1..50}; do
+    kill -0 "$pid" 2>/dev/null || break
+    signature=$(ls "$run/hypr" 2>/dev/null | head -n1)
+    socket=$(ls "$run" 2>/dev/null | grep -E '^wayland-[0-9]+$' | head -n1)
+    [[ -n $signature && -n $socket && -S $run/hypr/$signature/.socket.sock ]] && break
+    sleep 0.1
+  done
+  if [[ -z $signature || -z $socket ]] || ! kill -0 "$pid" 2>/dev/null; then
+    echo "The test desktop did not start. Its log ends with:" >&2
+    tail -n 15 "$state/log" >&2
+    kill -9 "$pid" 2>/dev/null
+    rm -rf "$state" "$run"
+    exit 1
+  fi
+  {
+    printf 'DESKTOP_PID=%q\n' "$pid"
+    printf 'DESKTOP_HOME=%q\n' "$state/home"
+    printf 'DESKTOP_RUNTIME=%q\n' "$run"
+    printf 'DESKTOP_DISPLAY=%q\n' "$socket"
+    printf 'DESKTOP_SIGNATURE=%q\n' "$signature"
+  } >"$state/env"
+
+  echo "Test desktop started, as a window on this terminal's workspace."
+  echo "run in it:   agent-workspace desktop run -- <command>"
+  echo "             (for example: agent-workspace desktop run -- hyprctl configerrors)"
+  echo "look at it:  agent-workspace desktop shot"
+  echo "end it:      agent-workspace desktop stop"
+  echo "Its Hyprland and Omarchy configuration are copies under $state/home/.config; the rest of the home folder is the real one."
+  local errors
+  sleep 0.5
+  errors=$(HOME="$state/home" XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$socket" HYPRLAND_INSTANCE_SIGNATURE="$signature" "$hyprctl" configerrors 2>/dev/null)
+  if [[ -n ${errors//[[:space:]]/} ]]; then
+    echo "configuration errors:"
+    echo "$errors" | head -n 20
+  fi
+}
+
+desktop_run() {
+  [[ ${1:-} == "--" ]] && shift
+  (( $# )) || fail "Usage: agent-workspace desktop run -- <command> [args...]"
+  desktop_env
+  # The real hyprctl: inside the test desktop nothing is sent elsewhere.
+  local path=$PATH
+  HOME="$DESKTOP_HOME" XDG_RUNTIME_DIR="$DESKTOP_RUNTIME" WAYLAND_DISPLAY="$DESKTOP_DISPLAY" \
+    HYPRLAND_INSTANCE_SIGNATURE="$DESKTOP_SIGNATURE" AGENT_WORKSPACES_HYPRCTL="$hyprctl" PATH="$path" \
+    exec "$@"
+}
+
+desktop_shot() {
+  desktop_env
+  local out=${1:-}
+  [[ -n $out ]] || out=$(mktemp --suffix=.png -p "${TMPDIR:-/tmp}" desktop-XXXXXX)
+  local id
+  id=$("$hyprctl" clients -j | jq -r --argjson pid "$DESKTOP_PID" '.[] | select(.pid == $pid) | .stableId' | head -n1)
+  [[ -n $id ]] || fail "The test desktop has no window."
+  timeout 5 grim -T "$id" "$out" && [[ -s $out ]] || fail "The test desktop couldn't be captured (the display may be off)."
+  echo "screenshot: $out"
+}
+
+case ${1:-} in
+  where)
+    ask workspace_for_scope || fail "This terminal runs no agent that agent workspaces knows, so its windows open where they are started."
+    ;;
+  desktop)
+    shift
+    case ${1:-} in
+      run) shift; desktop_run "$@" ;;
+      shot) shift; desktop_shot "$@" ;;
+      stop) desktop_stop && echo "Test desktop ended." || echo "No test desktop was running." ;;
+      *) desktop_start "$@" ;;
+    esac
+    ;;
+  release)
+    desktop_stop && echo "Test desktop ended."
+    closed=$(ask close_session) || closed=0
+    echo "Closed $closed window(s) this terminal's agent had open."
+    echo "If the project's own install step has not run yet, run it now: that is what makes the work part of the system."
+    ;;
+  *)
+    sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
+    [[ ${1:-} == "" || $1 == "-h" || $1 == "--help" ]] && exit 0
+    exit 2
+    ;;
+esac
