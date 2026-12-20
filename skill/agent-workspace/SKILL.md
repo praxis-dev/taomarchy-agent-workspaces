@@ -17,6 +17,13 @@ there until the work is done.
   and does not take the keyboard. The user may be looking at another
   workspace and will not see it; that is intended.
 - `agent-workspace where` prints that workspace.
+- An app that is the user's to keep (one you installed for them, one of
+  theirs you restart) is started with `setsid uwsm-app -- <command>` (or
+  `uwsm-app -- gtk-launch <name>.desktop`): it opens on your workspace too
+  and stays open after your terminal closes. Never start such an app with
+  `systemd-run` or through `hyprctl`.
+- `agent-workspace shot` screenshots the windows you have open, each alone,
+  also while your workspace is not in view.
 - When your terminal closes, the windows you left open are closed.
 
 ## What you must not do
@@ -24,11 +31,13 @@ there until the work is done.
 - Do not move focus, switch workspace, or move windows with `hyprctl`
   (`hl.dsp.focus`, `hl.dsp.window.move`, `workspace` dispatchers). The view
   and the keyboard are the user's.
+- Do not stop or restart an app the user has open unless they asked for it.
 - Do not start a window on another workspace than your own, do not pin a
   window, do not make one fullscreen.
 - Do not look at the desktop with a screenshot of the screen: it shows the
   user's workspace, not yours. Capture your own window
-  (`omarchy agent look app -- <command>`).
+  (`agent-workspace shot` for one that is open,
+  `omarchy agent look app -- <command>` for a program you built).
 - Do not change the live desktop to try something: no `hyprctl reload`, no
   `hyprctl eval` or `keyword`, no edit of `~/.config/hypr`,
   `~/.config/omarchy` or `shell.json`, no restart of the shell, until the

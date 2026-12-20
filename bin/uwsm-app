@@ -1,0 +1,51 @@
+#!/bin/bash
+# uwsm-app and uwsm for agent workspaces: an app that an agent's terminal
+# starts for the user to keep (`uwsm-app -- <command>`, `uwsm app ...`, the
+# way Omarchy starts every app) opens on the workspace of that terminal.
+# Every other call goes straight to the real command.
+#
+# Such an app gets a systemd scope of its own, so nothing ties its windows to
+# the terminal. This gives the scope a name and tells agent-workspaces.lua
+# which terminal asked; that script decides. Linked under both names.
+
+name=${0##*/}
+real=${AGENT_WORKSPACES_UWSM_DIR:-/usr/bin}/$name
+hyprctl=${AGENT_WORKSPACES_HYPRCTL:-/usr/bin/hyprctl}
+
+lead=()
+args=("$@")
+if [[ $name == uwsm ]]; then
+  [[ ${1:-} == app ]] || exec "$real" "$@"
+  lead=(app)
+  args=("${@:2}")
+fi
+
+# Left as they are: a call with a unit name or type of its own, a service,
+# help, and the daemon's own words.
+[[ ${UWSM_APP_UNIT_TYPE:-scope} == scope ]] || exec "$real" "$@"
+i=0
+while (( i < ${#args[@]} )); do
+  case ${args[i]} in
+    --) break ;;
+    -u* | -t* | -h | --help) exec "$real" "$@" ;;
+    -s | -a | -d | -p | -S) i=$(( i + 2 )) ;;
+    -*) i=$(( i + 1 )) ;;
+    ping | stop) exec "$real" "$@" ;;
+    *) break ;;
+  esac
+done
+(( i < ${#args[@]} )) || exec "$real" "$@"
+
+scope=""
+if [[ -r /proc/self/cgroup ]]; then
+  read -r line </proc/self/cgroup
+  scope=${line#0::}
+fi
+[[ $scope =~ ^[A-Za-z0-9@_./:\\-]*/app-[A-Za-z0-9@_.:\\-]+\.scope$ ]] || exec "$real" "$@"
+
+unit=$(printf 'app-Hyprland-agent-%04x%04x.scope' "$RANDOM" "$RANDOM")
+answer=$(timeout 2 "$hyprctl" repl "return agent_workspaces and agent_workspaces.adopt and agent_workspaces.adopt(\"$unit\", \"${scope//\\/\\\\}\")" 2>/dev/null)
+if [[ -z $answer || $answer == nil || $answer == false ]]; then
+  exec "$real" "$@"
+fi
+exec "$real" "${lead[@]}" -u "$unit" "${args[@]}"

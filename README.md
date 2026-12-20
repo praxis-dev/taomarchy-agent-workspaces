@@ -13,6 +13,12 @@ once while you work somewhere else.
 - An agent's terminal gets half the processor share of other apps when the
   machine is busy, and at most 4096 processes. Idle, nothing is held back.
 - When the terminal closes, the windows its agent left open close too.
+- An app an agent starts for you to keep (a launcher it just installed, an
+  app it restarts) opens on the agent's workspace as well, without the
+  keyboard, and stays open after the terminal closes. Without this it opened
+  on whatever workspace you had moved to in the meantime.
+- An agent can screenshot its own windows one by one, also while their
+  workspace is not in view, so it has no reason to capture your screen.
 - Agents get a test desktop: a second Hyprland with your configuration and
   bar, as one window on their workspace, in a sandbox that cannot reach your
   real desktop. A Hyprland script or a bar widget is tried there, and
@@ -34,6 +40,14 @@ belong to the terminal. `bin/hyprctl`, linked into `~/.local/bin` ahead of
 the real one, passes on who asked; every other `hyprctl` call goes straight
 through.
 
+An app meant to stay is started with `uwsm-app` (or `uwsm app`), as Omarchy
+starts every app, and gets a scope of its own. `bin/uwsm-app`, linked into
+`~/.local/bin` under both names, gives that scope a name and tells the script
+which terminal asked when the caller is an agent's terminal; the app's
+windows then go to that terminal's workspace for the next two minutes. After
+that the app is yours and its windows open where they are asked for. Calls
+from anywhere else go straight through.
+
 The test desktop (`agent-workspace desktop`) runs your whole configuration
 and bar a second time, so it is closed off with bubblewrap: it has its own
 processes only, no session or system bus, no network unless asked for, a
@@ -44,7 +58,7 @@ without a window would find no window in the test desktop and quit them all.
 
 The rules for agents are a skill (`skill/agent-workspace`), linked into the
 skill folders of the agents you have. The `agent-workspace` command gives
-them `where`, `desktop` and `release`; run it without arguments for the list.
+them `where`, `shot`, `desktop` and `release`; run it without arguments for the list.
 
 ## Install
 
@@ -74,6 +88,7 @@ local agent_workspaces = dofile(os.getenv("HOME") .. "/.local/share/taomarchy-ag
 agent_workspaces.cpu_weight = 30      -- share of the processor under load; other apps have 100; nil for no change
 agent_workspaces.memory_high = "8G"   -- slow the agent's terminal down above this much memory; nil (the default) for no limit
 agent_workspaces.tasks_max = nil      -- most processes and threads; default 4096; nil for no limit
+agent_workspaces.adopt_seconds = 300  -- how long the windows of an app an agent started still go to its workspace; default 120
 table.insert(agent_workspaces.agents, "my-agent")  -- one more program that counts as an agent
 ```
 
@@ -85,7 +100,11 @@ table.insert(agent_workspaces.agents, "my-agent")  -- one more program that coun
   protected.
 - A window an agent opens in an app that is already running elsewhere (a new
   tab or window of your browser) belongs to that app, not to the terminal,
-  and opens where the app decides.
+  and opens where the app decides. The same goes for an app that the
+  session starts itself when asked (D-Bus activation), and for one started
+  with `systemd-run` directly instead of `uwsm-app`.
+- A password dialog an agent's command brings up opens where you are: it is
+  yours to answer.
 - The limits stay on a terminal after its agent exits, until the terminal
   closes.
 - The test desktop needs the package `bubblewrap`. Each one takes about

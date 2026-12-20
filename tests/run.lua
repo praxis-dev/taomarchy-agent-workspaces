@@ -203,6 +203,38 @@ do -- Commands started through hyprctl.
   __agent_workspaces_caller = nil
 end
 
+do -- An app an agent starts for the user, in a scope of its own.
+  local world = start()
+  local clock = 1000
+  world.M.now = function() return clock end
+  local APP, OTHER = scope_path("agent-1111"), scope_path("agent-2222")
+  process(600, APP, "game"); process(601, OTHER, "game")
+  local terminal = world.window("0xa", "foot", 100, "4")
+  world.open(terminal)
+  world.open(world.window("0xz", "foot", 200, "9"))
+  check("an agent's terminal may adopt an app", world.M.adopt("app-Hyprland-agent-1111.scope", AGENT) == "4")
+  check("a terminal without an agent may not", world.M.adopt("app-Hyprland-agent-2222.scope", PLAIN) == nil)
+  check("a name that is no app scope is refused", world.M.adopt("x'; os.exit() --", AGENT) == nil)
+  world.dispatched = {}
+  local game = world.window("0xb", "game", 600, "1")
+  world.handlers["window.open_early"](game)
+  check("the app's window goes to the agent's workspace", world.did("move", "0xb") and world.did("move", "0xb").workspace == "4")
+  check("it takes no focus while it opens", world.did("set_prop", "0xb").value == "1")
+  check("it is not tagged as the agent's window", world.did("tag", "0xb") == nil)
+  world.dispatched = {}
+  world.handlers["window.open"](game)
+  check("it can be focused once it is open", world.did("set_prop", "0xb").value == "0")
+  check("it is listed with the agent's windows", world.M.windows_of(AGENT) == "0xb")
+  world.dispatched = {}
+  world.open(world.window("0xc", "game", 601, "1"))
+  check("an app that was not adopted is left alone", #world.dispatched == 0)
+  clock = clock + 121
+  world.open(world.window("0xd", "game", 600, "1"))
+  check("after the time the app's new windows open where they are asked for", #world.dispatched == 0)
+  world.handlers["window.destroy"](terminal)
+  check("the app stays when the terminal closes", world.did("close", "0xb") == nil)
+end
+
 do -- Settings.
   local world = start()
   world.M.cpu_weight, world.M.tasks_max, world.M.memory_high = nil, nil, "8G"

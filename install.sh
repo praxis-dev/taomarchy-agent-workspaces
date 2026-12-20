@@ -14,8 +14,10 @@ line="dofile(\"$here/agent-workspaces.lua\")"
 skill_dirs=(~/.agents/skills ~/.claude/skills ~/.codex/skills ~/.pi/agent/skills ~/.gemini/config/skills ~/.hermes/skills)
 
 if [[ "${1:-}" == "--remove" ]]; then
-  for name in agent-workspace hyprctl; do
-    [[ $(readlink "$bin/$name" 2>/dev/null) == "$here/bin/$name" ]] && rm -f "$bin/$name"
+  for name in agent-workspace hyprctl uwsm-app uwsm; do
+    target=$name
+    [[ $name == uwsm ]] && target=uwsm-app
+    [[ $(readlink "$bin/$name" 2>/dev/null) == "$here/bin/$target" ]] && rm -f "$bin/$name"
   done
   for dir in "${skill_dirs[@]}"; do
     [[ $(readlink "$dir/agent-workspace" 2>/dev/null) == "$here/skill/agent-workspace" ]] && rm -f "$dir/agent-workspace"
@@ -27,6 +29,13 @@ fi
 mkdir -p "$bin"
 ln -sfn "$here/bin/agent-workspace" "$bin/agent-workspace"
 ln -sfn "$here/bin/hyprctl" "$bin/hyprctl"
+for name in uwsm-app uwsm; do
+  if [[ -e "$bin/$name" && $(readlink "$bin/$name" 2>/dev/null) != "$here/bin/uwsm-app" ]]; then
+    echo "Note: $bin/$name exists and is not from this project; apps an agent starts with $name will open where you are."
+  else
+    ln -sfn "$here/bin/uwsm-app" "$bin/$name"
+  fi
+done
 for dir in "${skill_dirs[@]}"; do
   [[ -d $dir ]] && ln -sfn "$here/skill/agent-workspace" "$dir/agent-workspace"
 done

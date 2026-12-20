@@ -18,6 +18,11 @@
 #       Screenshot the test desktop.
 #   agent-workspace desktop stop
 #       End the test desktop.
+#   agent-workspace shot [file.png]
+#       Screenshot the windows this terminal's agent has open (its own and
+#       those of apps it started for the user), each alone, also while its
+#       workspace is not in view. Never the screen. With several windows the
+#       files are numbered.
 #   agent-workspace release
 #       End the test desktop and close the windows this terminal's agent
 #       left open. Run it after the project's own install step.
@@ -254,7 +259,31 @@ desktop_shot() {
   echo "screenshot: $out"
 }
 
+own_shot() {
+  local out=${1:-} list address id class n=0 file
+  list=$(ask windows_of) || fail "This terminal's agent has no window open."
+  [[ -n $out ]] || out=$(mktemp --suffix=.png -p "${TMPDIR:-/tmp}" window-XXXXXX)
+  while read -r address; do
+    [[ -n $address ]] || continue
+    read -r id class < <("$hyprctl" clients -j | jq -r --arg a "$address" '.[] | select(.address == $a) | "\(.stableId) \(.class)"')
+    [[ -n ${id:-} ]] || continue
+    n=$(( n + 1 ))
+    file=$out
+    (( n > 1 )) && file=${out%.png}-$n.png
+    if timeout 5 grim -T "$id" "$file" && [[ -s $file ]]; then
+      echo "screenshot: $file ($class)"
+    else
+      echo "not captured: $class (its screen may be off)" >&2
+    fi
+  done <<<"$list"
+  (( n > 0 )) || fail "This terminal's agent has no window open."
+}
+
 case ${1:-} in
+  shot)
+    shift
+    own_shot "$@"
+    ;;
   where)
     ask workspace_for_scope || fail "This terminal runs no agent that agent workspaces knows, so its windows open where they are started."
     ;;

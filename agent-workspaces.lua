@@ -14,6 +14,13 @@
 -- not the terminal is their parent. The hyprctl command of this project
 -- (bin/hyprctl) tells this script which terminal asked, and the window is
 -- started on that terminal's workspace.
+--
+-- An app that an agent starts for the user to keep (uwsm-app, the way Omarchy
+-- starts every app) gets a scope of its own, so that it outlives the
+-- terminal. The uwsm-app command of this project (bin/uwsm-app) names that
+-- scope and tells this script which terminal asked: the app's windows open
+-- on that terminal's workspace too, without the keyboard, and stay when the
+-- terminal closes.
 
 local M = {}
 
@@ -35,6 +42,12 @@ M.memory_high = nil
 -- The most processes and threads an agent's terminal may hold. nil sets no
 -- limit.
 M.tasks_max = 4096
+-- For how many seconds after an agent started an app for the user its new
+-- windows still go to the agent's workspace. After that the app is the
+-- user's: its windows open where they are asked for.
+M.adopt_seconds = 120
+
+M.now = os.time
 
 -- Where the files of the system are read from; the tests point these at a
 -- folder of their own.
@@ -49,6 +62,8 @@ local placed = {} -- window address -> true, for windows this script placed
 local home_of_scope = {} -- control group path -> address of the terminal
 local limited = {} -- control group path -> true, once the limits are set
 local console_workspace = nil -- the workspace the shared console belongs to
+local adopted = {} -- scope name of an app an agent started -> { scope, deadline }
+local kept = {} -- window address of such an app -> scope of the agent's terminal
 
 local function read(path)
   local file = io.open(path, "r")
@@ -262,6 +277,40 @@ function M.workspace_for_scope(scope)
   return target
 end
 
+-- An agent's terminal (`scope`) is about to start an app in a scope of its
+-- own, named `unit`. Returns the workspace its windows will go to; nil when
+-- that terminal runs no agent, and the app then opens as any other.
+function M.adopt(unit, scope)
+  if type(unit) ~= "string" or not unit:match("^app%-[%w@_.:\\-]+%.scope$") then
+    return nil
+  end
+  local target = M.workspace_for_scope(scope)
+  if not target then
+    return nil
+  end
+  local now = M.now()
+  for name, claim in pairs(adopted) do
+    if now > claim.deadline then
+      adopted[name] = nil
+    end
+  end
+  adopted[unit] = { scope = scope, deadline = now + M.adopt_seconds }
+  return target
+end
+
+-- The windows a terminal's agent has open: its own and those of the apps it
+-- started for the user. Addresses, one per line. For `agent-workspace shot`.
+function M.windows_of(scope)
+  local list = {}
+  for _, window in ipairs(hl.get_windows()) do
+    local address = window.address
+    if (placed[address] and scope_of_window[address] == scope) or kept[address] == scope then
+      list[#list + 1] = address
+    end
+  end
+  return table.concat(list, "\n")
+end
+
 local function selector(window)
   return "address:" .. window.address
 end
@@ -276,6 +325,24 @@ hl.on("window.open_early", function(window)
   end
   local scope = scope_of(window)
   if not scope then
+    return
+  end
+  -- An app an agent started for the user: to the agent's workspace, without
+  -- the keyboard, but not the agent's window: it stays when the terminal
+  -- closes and may come forward when it asks to.
+  local claim = adopted[basename(scope)]
+  if claim then
+    local to = M.now() <= claim.deadline and M.workspace_for_scope(claim.scope)
+    if not to then
+      adopted[basename(scope)] = nil
+      return
+    end
+    kept[window.address] = claim.scope
+    set_no_focus(window, true)
+    local workspace = window.workspace
+    if not workspace or workspace.name ~= to then
+      hl.dispatch(hl.dsp.window.move({ workspace = to, follow = false, window = selector(window) }))
+    end
     return
   end
   local home, target = session(scope, window.address)
@@ -302,7 +369,7 @@ hl.on("window.open", function(window)
   if not window then
     return
   end
-  if placed[window.address] then
+  if placed[window.address] or kept[window.address] then
     set_no_focus(window, false)
     return
   end
@@ -344,6 +411,7 @@ hl.on("window.destroy", function(window)
   local scope = scope_of_window[address]
   scope_of_window[address] = nil
   placed[address] = nil
+  kept[address] = nil
   if not scope or home_of_scope[scope] ~= address then
     return
   end
