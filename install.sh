@@ -3,7 +3,8 @@
 #   ./install.sh            install
 #   ./install.sh --remove   remove
 #   ./install.sh --entry    only point the handler of links at this project
-#                           again (run by the hook after an Omarchy update)
+#                           and give the browser its extension again (run by
+#                           the hook after an Omarchy update)
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -22,6 +23,52 @@ entry="${XDG_DATA_HOME:-$HOME/.local/share}/applications/omarchy-browser.desktop
 hook="$HOME/.config/omarchy/hooks/post-update.d/agent-workspaces"
 theirs="Exec=omarchy-launch-browser %U"
 ours="Exec=$bin/agent-workspace-link %U"
+
+# A link clicked in a web app never leaves the browser, so the browser gets
+# an extension (extension/) that asks agent-workspace-link where the tab
+# belongs. Chromium and Brave load it from their flags file; the helper is
+# made known to them by a file in their profile folder.
+config="${XDG_CONFIG_HOME:-$HOME/.config}"
+extension="$here/extension"
+host=dev.taomarchy.agent_workspaces
+browsers=("chromium chromium-flags.conf" "BraveSoftware/Brave-Browser brave-flags.conf")
+
+add_extension() {
+  local browser profile flags text
+  for browser in "${browsers[@]}"; do
+    read -r profile flags <<<"$browser"
+    [[ -d $config/$profile ]] || continue
+    mkdir -p "$config/$profile/NativeMessagingHosts"
+    cat >"$config/$profile/NativeMessagingHosts/$host.json" <<JSON
+{
+  "name": "$host",
+  "description": "Where a link clicked in a web app opens",
+  "path": "$bin/agent-workspace-link",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://nooiljmapiajdiknlommonhadalldbfk/"]
+}
+JSON
+    flags=$config/$flags
+    grep -qF -- "$extension" "$flags" 2>/dev/null && continue
+    if grep -q '^--load-extension=' "$flags" 2>/dev/null; then
+      sed -i "0,/^--load-extension=/s|^--load-extension=.*|&,$extension|" "$flags"
+    else
+      printf '%s\n' "--load-extension=$extension" >>"$flags"
+    fi
+    echo "Note: links clicked in web apps follow from the next start of the browser ($profile)."
+  done
+}
+
+remove_extension() {
+  local browser profile flags
+  for browser in "${browsers[@]}"; do
+    read -r profile flags <<<"$browser"
+    rm -f "$config/$profile/NativeMessagingHosts/$host.json"
+    flags=$config/$flags
+    grep -qF -- "$extension" "$flags" 2>/dev/null || continue
+    sed -i -e "\|^--load-extension=$extension\$|d" -e "s|,$extension||" -e "s|=$extension,|=|" "$flags"
+  done
+}
 
 point_entry() {
   if [[ ! -f $entry ]]; then
@@ -47,6 +94,7 @@ point_entry() {
 
 if [[ "${1:-}" == "--entry" ]]; then
   point_entry
+  add_extension
   exit 0
 fi
 
@@ -56,6 +104,7 @@ if [[ "${1:-}" == "--remove" ]]; then
     printf '%s\n' "${text//"$ours"/"$theirs"}" >"$entry"
   fi
   [[ -f $hook ]] && grep -qF "$here/install.sh" "$hook" && rm -f "$hook"
+  remove_extension
   for name in agent-workspace agent-workspace-link hyprctl uwsm-app uwsm; do
     target=$name
     [[ $name == uwsm ]] && target=uwsm-app
@@ -73,7 +122,8 @@ ln -sfn "$here/bin/agent-workspace" "$bin/agent-workspace"
 ln -sfn "$here/bin/hyprctl" "$bin/hyprctl"
 ln -sfn "$here/bin/agent-workspace-link" "$bin/agent-workspace-link"
 point_entry
-# An Omarchy update may write its own entry again.
+add_extension
+# An Omarchy update may write its own entry and the browser's flags again.
 mkdir -p "$(dirname "$hook")"
 printf '#!/bin/bash\nexec %q --entry\n' "$here/install.sh" >"$hook"
 chmod +x "$hook"

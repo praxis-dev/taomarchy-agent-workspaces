@@ -13,7 +13,10 @@ models, no accounts, no lists of what one person has installed.
   `~/.local/share/applications/omarchy-browser.desktop` at
   `agent-workspace-link` and writes the hook
   `~/.config/omarchy/hooks/post-update.d/agent-workspaces`, which does it
-  again after an update.
+  again after an update. For links from web apps it adds `extension/` to
+  the `--load-extension` line of `~/.config/chromium-flags.conf` and
+  `brave-flags.conf` and writes `dev.taomarchy.agent_workspaces.json` into
+  the browser's `NativeMessagingHosts` folder; the hook repeats that too.
 - Never edit `/usr/share/omarchy`.
 - What it stands on, to recheck after an Omarchy or Hyprland update:
   terminals start in `app-*.scope` (`uwsm-app` in `omarchy-launch-terminal`);
@@ -30,6 +33,29 @@ models, no accounts, no lists of what one person has installed.
   entry must keep the name `omarchy-browser.desktop`: any other name in the
   mime list is taken by Omarchy for the browser itself. `hl.env` (for
   `BROWSER`) is read at Hyprland's start only.
+- Links from web apps stand on: the web app's window class naming a site
+  (`<browser>-<site>__<path>-<profile>`, `is_web_app`); the event
+  `webNavigation.onCreatedNavigationTarget` firing for a tab a web app opens
+  in another window, with window type `app` for the web app and `normal`
+  for the tabbed window; `windows.getLastFocused` following the window
+  Hyprland focuses; `--load-extension` in the flags file (Chromium, Brave;
+  Chrome ignores it) and the helper file in
+  `<profile folder>/NativeMessagingHosts`; the extension's address
+  (`nooiljmapiajdiknlommonhadalldbfk`) following from the `key` in its
+  manifest. The helper is `agent-workspace-link` itself, started by the
+  browser with `chrome-extension://...` as its argument; it only focuses and
+  answers `keep`, `here` or `new`, the extension moves the tab (a handoff
+  to the browser after a fixed wait lost the tab to the far window when the
+  window here had not been shown yet). A browser loads a changed extension
+  at its next start, and its service worker only under a new file name
+  (`background-<n>.js`).
+- Live check of web app links, never in the user's browser: a second
+  Chromium with `CHROME_USER_DATA_DIR` set to an empty folder holding the
+  helper file, `--load-extension` and `--remote-debugging-port`, shown in
+  the test desktop; a page with a `target="_blank"` link started with
+  `--app=`; the click sent through the debugging port
+  (`Input.dispatchMouseEvent`). The tab must end on the web app's workspace
+  and `hyprctl activeworkspace` must not change.
 - Whose link it is, is decided by the parents of the process and not by the
   scope alone: a link clicked in an agent's terminal is started by the
   terminal and is the user's.

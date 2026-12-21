@@ -10,14 +10,41 @@
 #   on; when there is none, in a new browser window there;
 # - a link an agent opens goes to a browser window on the workspace of its
 #   terminal, without the keyboard, and you stay where you are.
+# - a link you click in a web app (a browser window without tabs: WhatsApp,
+#   any site started as an app) never gets here: the browser keeps it and
+#   gives it to its tabbed window used last. The extension of this project
+#   (extension/) starts this command as its helper then, with the
+#   extension's address as the only argument and the link on standard input,
+#   and moves the tab to the workspace of the web app.
 # Anything but one link is passed on to omarchy-launch-browser as it is.
 
 hyprctl=${AGENT_WORKSPACES_HYPRCTL:-/usr/bin/hyprctl}
 
-pass() { exec omarchy-launch-browser "$@"; }
+# The answer to the extension, where the tab it asked about belongs: "keep"
+# where the browser put it, "here" in the browser window that was just put
+# in use, "new" in a new window.
+reply() {
+  local text="{\"to\":\"$1\"}" length
+  printf -v length '\\x%02x\\x00\\x00\\x00' "${#text}"
+  printf "$length%s" "$text"
+}
 
-[[ $# -eq 1 && -n $1 && $1 != -* ]] || pass "$@"
-url=$1
+webapp=false
+if [[ $# -ge 1 && $1 == chrome-extension://* ]]; then
+  webapp=true
+  browser_pid=${AGENT_WORKSPACES_BROWSER_PID:-$PPID}
+  length=$(head -c4 | od -An -v -tu4 --endian=little | tr -d ' ')
+  message=""
+  [[ $length =~ ^[0-9]+$ ]] && (( length > 0 && length <= 1048576 )) && message=$(head -c "$length")
+  url=$(jq -r '.url // empty' 2>/dev/null <<<"$message")
+  title=$(jq -r '.title // empty' 2>/dev/null <<<"$message")
+  pass() { reply keep; exit 0; }
+  [[ $url =~ ^[Hh][Tt][Tt][Pp][Ss]?:// ]] || pass
+else
+  pass() { exec omarchy-launch-browser "$@"; }
+  [[ $# -eq 1 && -n $1 && $1 != -* ]] || pass "$@"
+  url=$1
+fi
 [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || pass "$@"
 
 # The default browser: its command and window class, read as Omarchy reads
@@ -63,7 +90,19 @@ ask() {
 
 agent=false
 target=""
-if [[ -n $scope ]]; then
+source=""
+if [[ $webapp == true ]]; then
+  # The web app the link was clicked in: a window of this browser whose
+  # class names a site (chrome-<site>__<path>-<profile>), with the title the
+  # extension gave when one has it, and of those the one used last.
+  read -r source target < <(
+    timeout 2 "$hyprctl" clients -j 2>/dev/null | jq -r --argjson pid "$browser_pid" --arg title "$title" '
+      [ .[] | select(((.class // "") | contains("__")) and (.workspace.name // "") != "") ] as $apps
+      | ([ $apps[] | select(.pid == $pid) ] | if length > 0 then . else $apps end) as $apps
+      | ([ $apps[] | select($title != "" and .title == $title) ] | if length > 0 then . else $apps end)
+      | sort_by(.focusHistoryID) | .[0] | select(. != null) | "\(.address) \(.workspace.name)"' 2>/dev/null
+  )
+elif [[ -n $scope ]]; then
   pids="" pid=$$
   while [[ $pid =~ ^[0-9]+$ ]] && (( pid > 1 )); do
     pids+="$pid "
@@ -73,7 +112,7 @@ if [[ -n $scope ]]; then
   done
   target=$(ask link "\"$scope\", \"$pids\"") && agent=true
 fi
-if [[ $agent == false ]]; then
+if [[ $agent == false && $webapp == false ]]; then
   target=$(timeout 2 "$hyprctl" activeworkspace -j 2>/dev/null | jq -r '.name // empty' 2>/dev/null)
 fi
 [[ -n $target ]] || pass "$@"
@@ -83,7 +122,7 @@ fi
 read -r here last < <(
   timeout 2 "$hyprctl" clients -j 2>/dev/null | jq -r --arg workspace "$target" --arg class "$class" --arg prefix "$prefix" '
     ($class | ascii_downcase) as $class | ($prefix | ascii_downcase) as $prefix
-    | [ .[] | select((.class // "") | ascii_downcase | . != "" and (. == $class or startswith($prefix))) ]
+    | [ .[] | select((.class // "") | ascii_downcase | . != "" and (contains("__") | not) and (. == $class or startswith($prefix))) ]
     | sort_by(.focusHistoryID)
     | [ (map(select(.workspace.name == $workspace)) | .[0].address // "-"), (.[0].address // "-") ]
     | join(" ")' 2>/dev/null
@@ -96,7 +135,20 @@ send() {
   setsid uwsm-app -- "$command" "$@" >/dev/null 2>&1 &
 }
 
-if [[ $agent == true ]]; then
+if [[ $webapp == true ]]; then
+  # The extension moves the tab; this only puts the right window in use and
+  # says where the tab belongs.
+  if [[ $here != - ]]; then
+    "$hyprctl" dispatch "hl.dsp.focus({ window = \"address:$here\" })" >/dev/null 2>&1
+    # In the window used last the tab is already.
+    [[ $here == "$last" ]] && reply keep || reply here
+  else
+    # The browser may have taken the view to the window it gave the tab to.
+    active=$(timeout 2 "$hyprctl" activeworkspace -j 2>/dev/null | jq -r '.name // empty' 2>/dev/null)
+    [[ $active == "$target" ]] || "$hyprctl" dispatch "hl.dsp.focus({ window = \"address:$source\" })" >/dev/null 2>&1
+    reply new
+  fi
+elif [[ $agent == true ]]; then
   if [[ $here != - && $here == "$last" ]]; then
     send "$url"
   else

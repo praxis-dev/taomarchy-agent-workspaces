@@ -27,6 +27,13 @@
 -- clicked it, the terminal's when an agent opened it. The browser is running
 -- already, so its new window is no terminal's: the command says which
 -- terminal asked just before it asks the browser for the window.
+--
+-- A link clicked in a web app (a browser window without tabs) is kept by the
+-- browser, which gives it to its tabbed window used last and asks for that
+-- window to come forward. While a web app is the window in use, the other
+-- windows of its browser may not come forward by asking; the extension of
+-- this project (extension/) then has the link opened on the workspace of
+-- the web app.
 
 local M = {}
 
@@ -63,6 +70,7 @@ M.proc = "/proc"
 M.cgroups = "/sys/fs/cgroup"
 
 local TAG = "agent-workspace"
+local QUIET = "agent-workspace-quiet"
 local CONSOLE = "special:qconsole"
 
 local scope_of_window = {} -- window address -> control group path
@@ -73,6 +81,7 @@ local console_workspace = nil -- the workspace the shared console belongs to
 local adopted = {} -- scope name of an app an agent started -> { unit, scope, command, deadline }
 local kept = {} -- window address of such an app -> scope of the agent's terminal
 local awaited = nil -- the browser window an agent asked for: { scope, class, prefix, deadline }
+local quiet = {} -- window address -> true, for browser windows held back while a web app is in use
 
 local function read(path)
   local file = io.open(path, "r")
@@ -522,6 +531,7 @@ hl.on("window.destroy", function(window)
   scope_of_window[address] = nil
   placed[address] = nil
   kept[address] = nil
+  quiet[address] = nil
   if not scope or home_of_scope[scope] ~= address then
     return
   end
@@ -564,6 +574,49 @@ end
 hl.window_rule({
   name = "agent-workspaces",
   match = { tag = TAG },
+  focus_on_activate = false,
+})
+
+-- A web app is a browser window whose class names a site:
+-- chrome-<site>__<path>-<profile>.
+function M.is_web_app(class)
+  return type(class) == "string" and class:match("^%a[%w]*%-.*__.*%-.+$") ~= nil
+end
+
+local function set_quiet(address, on)
+  hl.dispatch(hl.dsp.window.tag({ window = "address:" .. address, tag = (on and "+" or "-") .. QUIET }))
+end
+
+-- While a web app is the window in use, the other windows of its browser
+-- are held back: a link clicked in the web app must not take the view to
+-- the browser window on another workspace.
+hl.on("window.active", function(window)
+  local browser = window and M.is_web_app(window.class) and window.pid or nil
+  local now = {}
+  if browser then
+    for _, other in ipairs(hl.get_windows()) do
+      if other.pid == browser and not M.is_web_app(other.class) then
+        now[other.address] = true
+      end
+    end
+  end
+  for address in pairs(quiet) do
+    if not now[address] then
+      quiet[address] = nil
+      set_quiet(address, false)
+    end
+  end
+  for address in pairs(now) do
+    if not quiet[address] then
+      quiet[address] = true
+      set_quiet(address, true)
+    end
+  end
+end)
+
+hl.window_rule({
+  name = "agent-workspaces-web-app",
+  match = { tag = QUIET },
   focus_on_activate = false,
 })
 

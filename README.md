@@ -22,6 +22,10 @@ once while you work somewhere else.
   new browser window when there is none. Without this it opened in the
   browser window used last, also one an agent had opened on another
   workspace, and took you there.
+- A link you click in a web app (WhatsApp, any site started as an app)
+  opens the same way, on the workspace of the web app. A web app is a window
+  of the browser, so without this the browser kept the link to itself, gave
+  it to its window used last and took you there. Chromium and Brave.
 - A link an agent opens (a login page, a preview) opens in a browser window
   on the agent's workspace, without the keyboard. Without this it took you
   to the browser, wherever you were.
@@ -68,6 +72,18 @@ script puts that window on the agent's workspace. Anything but one link goes
 to Omarchy's own command as before. Programs that read `$BROWSER` get the
 same command, from the next login on.
 
+A link clicked in a web app never leaves the browser, so the browser gets
+an extension (`extension/`): `install.sh` adds it to the `--load-extension`
+line of the browser's flags file and makes `agent-workspace-link` known to
+the browser as the extension's helper. When a web app opens a tab in a
+tabbed window, the extension asks the helper where it belongs; the helper
+puts the browser window on the web app's workspace in use, and the extension
+moves the tab there, or to a new window when there is none. The page is not
+loaded twice. While a web app is the window in use, the script keeps the
+other windows of its browser from coming forward by asking, so the view
+does not jump to another workspace in between. The extension reads the
+address and title of the tab a web app opens, and nothing else.
+
 The test desktop (`agent-workspace desktop`) runs your whole configuration
 and bar a second time, so it is closed off with bubblewrap: it has its own
 processes only, no session or system bus, no network unless asked for, a
@@ -99,6 +115,9 @@ Then apply and check:
 hyprctl reload && hyprctl configerrors
 ```
 
+Links clicked in web apps follow from the next start of the browser: close
+all its windows and web apps, then start it again.
+
 ## Settings
 
 Set them on the table the file returns, in the line that loads it:
@@ -129,6 +148,11 @@ table.insert(agent_workspaces.agents, "my-agent")  -- one more program that coun
 - An agent's link opens a new browser window unless the browser window used
   last is on the agent's workspace: a tab cannot be given to another window
   without bringing that window forward.
+- Links from web apps need Chromium or Brave. Google Chrome does not load
+  an extension from its flags file, so there they open as before.
+- While a web app is the window in use, a notification of a site that you
+  click does not bring its browser tab forward; the browser window is marked
+  as wanting attention instead.
 - A password dialog an agent's command brings up opens where you are: it is
   yours to answer.
 - The limits stay on a terminal after its agent exits, until the terminal

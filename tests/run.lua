@@ -311,5 +311,33 @@ do -- Settings.
   check("no limits, no command", #quiet.executed == 0)
 end
 
+do -- A web app in use holds back the other windows of its browser.
+  local world = start()
+  local tabs = world.window("0x1", "chromium", 500, "8")
+  local app = world.window("0x2", "chrome-chat.example.org__-Default", 500, "7")
+  local other = world.window("0x3", "foot", 600, "7")
+  check("a class that names a site is a web app", world.M.is_web_app("chrome-chat.example.org__-Default") and world.M.is_web_app("brave-example.org__app-Profile_1"))
+  check("a browser's own class is not", not world.M.is_web_app("chromium") and not world.M.is_web_app("brave-browser") and not world.M.is_web_app("foot"))
+  world.handlers["window.active"](app)
+  local held = world.did("tag", "0x1")
+  check("the browser's tabbed window is held back while its web app is in use", held and held.tag == "+agent-workspace-quiet")
+  check("the web app and other programs are not", not world.did("tag", "0x2") and not world.did("tag", "0x3"))
+  world.dispatched = {}
+  world.handlers["window.active"](app)
+  check("it is held back once", #world.dispatched == 0)
+  world.handlers["window.active"](other)
+  local freed = world.did("tag", "0x1")
+  check("it is let go when another window is in use", freed and freed.tag == "-agent-workspace-quiet")
+  world.dispatched = {}
+  world.handlers["window.active"](app)
+  world.handlers["window.destroy"](tabs)
+  world.dispatched = {}
+  world.handlers["window.active"](nil)
+  check("a closed window is forgotten", #world.dispatched == 0)
+  local rule
+  for _, r in ipairs(world.rules) do if r.match.tag == "agent-workspace-quiet" then rule = r end end
+  check("a held back window does not come forward by asking", rule and rule.focus_on_activate == false)
+end
+
 print(failed == 0 and "all passed" or (failed .. " failed"))
 os.exit(failed == 0 and 0 or 1)

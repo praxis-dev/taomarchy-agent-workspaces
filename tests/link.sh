@@ -89,5 +89,37 @@ if [[ $in_scope == true ]]; then
     "$(CLIENTS="[$other,$mine]" run "$url")" "link|await \"/*.scope\", \"Browser\", \"browser\")|handoff /usr/bin/browser --new-window $url|"
 fi
 
+# The extension's helper: the message is the link and the title of the web
+# app, the answer says where the tab belongs.
+host() {
+  rm -f "$log"
+  local message=$1 answer
+  answer=$(printf "\\x$(printf %02x ${#message})\\x00\\x00\\x00%s" "$message" | bin/agent-workspace-link chrome-extension://test/ | tail -c +5)
+  local tries=0
+  while [[ ${WAIT:-} == start ]] && ! grep -q '^start' "$log" 2>/dev/null && (( tries++ < 50 )); do sleep 0.02; done
+  printf '%s ' "$answer"
+  [[ -f $log ]] && tr '\n' '|' <"$log"
+}
+export AGENT_WORKSPACES_BROWSER_PID=50
+chat='{"address":"0x9","class":"chrome-chat.example.org__-Default","title":"Chat","pid":50,"focusHistoryID":1,"workspace":{"name":"7"}}'
+mail='{"address":"0x8","class":"chrome-mail.example.org__-Default","title":"Mail","pid":50,"focusHistoryID":0,"workspace":{"name":"3"}}'
+far='{"address":"0x6","class":"Browser","pid":50,"focusHistoryID":2,"workspace":{"name":"6"}}'
+near='{"address":"0x7","class":"Browser","pid":50,"focusHistoryID":5,"workspace":{"name":"7"}}'
+message="{\"url\":\"$url\",\"title\":\"Chat\"}"
+check "a web app's link, no browser window on its workspace: back to the web app, a new window" \
+  "$(CLIENTS="[$far,$chat,$mail]" host "$message")" "{\"to\":\"new\"} dispatch hl.dsp.focus({ window = \"address:0x9\" })|"
+check "a web app's link, a browser window on its workspace: that window" \
+  "$(CLIENTS="[$far,$near,$chat,$mail]" host "$message")" "{\"to\":\"here\"} dispatch hl.dsp.focus({ window = \"address:0x7\" })|"
+check "a web app's link, the browser window used last is on its workspace: the tab stays" \
+  "$(CLIENTS="[$near,$chat,$mail]" host "$message")" "{\"to\":\"keep\"} dispatch hl.dsp.focus({ window = \"address:0x7\" })|"
+check "a web app's link without a title: the web app used last, which is in view" \
+  "$(CLIENTS="[$far,$near,$chat,$mail]" host "{\"url\":\"$url\"}")" "{\"to\":\"new\"} "
+check "no web app window: the tab stays" \
+  "$(CLIENTS="[$far]" host "$message")" "{\"to\":\"keep\"} "
+check "not a link: the tab stays" \
+  "$(CLIENTS="[$far,$chat]" host '{"url":"file:///etc/passwd","title":"Chat"}')" "{\"to\":\"keep\"} "
+check "a web app is not taken for the browser's window" \
+  "$(CLIENTS="[$chat,{\"address\":\"0x5\",\"class\":\"browser-site.example.org__-Default\",\"pid\":50,\"focusHistoryID\":3,\"workspace\":{\"name\":\"7\"}}]" host "$message")" "{\"to\":\"new\"} dispatch hl.dsp.focus({ window = \"address:0x9\" })|"
+
 echo "$(( failed )) failed"
 exit $(( failed > 0 ))

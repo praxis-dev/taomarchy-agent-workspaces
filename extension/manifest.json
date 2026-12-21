@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "Links stay on the workspace",
+  "version": "1.0",
+  "description": "A link clicked in a web app opens in the browser on the workspace of that web app. Installed by taomarchy-agent-workspaces.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAy749AEijQDSIL25EBZqViuKIW30/lVCMInlUw4+nbAWO/O0sZghzYm71ToKSiquLbek2NDEcCcKZxyCzlLzpqPXAfPNfEoOxdonzMChuTWCeWqjaFe31W3S/Ozy4yz+e5edAO2QD01JxTZR6a+7jdcHLcfQIjTUcNOrrlhaYN2kadViodY4VVOSAMYYEmWyEr43bTNKfciRWwNykAwL+06NLd6m4FYa52rIBoFik/rcw/m2MmTZ24YOdisTfn/vPscTx5u1LWVpL7vnJPUI/5tbOLq6/DysivUqDQ263ZDIj3JhFk6np31j1FMpanCjFdVcDaExBbbIwdZOZdc7+cQIDAQAB",
+  "permissions": ["tabs", "webNavigation", "nativeMessaging"],
+  "background": { "service_worker": "background-1.js" }
+}
